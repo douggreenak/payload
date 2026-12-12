@@ -182,6 +182,10 @@ class ServerTests(Base):
         with urllib.request.urlopen(request) as response:
             return json.load(response)
 
+    def test_starts_without_name_lookups(self):
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("looked up a name")):
+            server.make_server(server.App()).server_close()
+
     def test_needs_token(self):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             self.post("state", token="guess")

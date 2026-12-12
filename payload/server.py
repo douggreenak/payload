@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import socketserver
 import sys
 import threading
 import time
@@ -128,6 +129,14 @@ class App:
         return now - self.last_seen > IDLE_AFTER
 
 
+class LocalServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer also looks up its own host name here. We never use it, and
+        # on macOS that lookup can stall the installed app for over 30 seconds.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def make_server(app, port=0):
     routes = {"/api/state": app.state, "/api/save": app.save, "/api/preview": app.preview,
               "/api/start": app.start, "/api/cancel": app.stop, "/api/quit": app.quit,
@@ -175,7 +184,7 @@ def make_server(app, port=0):
                 reply, status = {"error": str(e)}, 400
             self._send(status, json.dumps(reply).encode())
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return LocalServer(("127.0.0.1", port), Handler)
 
 
 def instance_path():
