@@ -12,6 +12,12 @@ def main():
         log = open(os.path.join(config_path().parent, ".payload.log"), "w",
                    encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = log
+    if sys.platform.startswith("linux") and getattr(sys, "frozen", False):
+        # Do not hand our bundled libraries to the browser we launch.
+        original = os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
+        os.environ.pop("LD_LIBRARY_PATH", None)
+        if original is not None:
+            os.environ["LD_LIBRARY_PATH"] = original
     if "--version" in sys.argv:
         print(__version__)
         return
