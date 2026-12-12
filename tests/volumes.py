@@ -9,6 +9,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -22,7 +23,7 @@ def _run(*command, **kw):
 class Volume:
     def __init__(self, label, megabytes, workdir):
         self.label = label
-        workdir = Path(workdir)
+        workdir = Path(workdir).resolve()  # DiskPart trips over 8.3 short names
         if sys.platform == "darwin":
             self.image = workdir / f"{label}.dmg"
             _run("hdiutil", "create", "-size", f"{megabytes}m", "-fs", "ExFAT",
@@ -60,9 +61,21 @@ class Volume:
             _run("hdiutil", "attach", str(self.image))
         elif sys.platform == "win32":
             self._diskpart(f'select vdisk file="{self.image}"', "attach vdisk")
+            if not self._appears():
+                self._diskpart(f'select vdisk file="{self.image}"', "select partition 1",
+                               f"assign letter={self.path.drive[0]}")
+                if not self._appears():
+                    raise RuntimeError(f"{self.path} did not come back")
         else:
             _run("sudo", "-n", "mount", "-o", f"loop,uid={os.getuid()},gid={os.getgid()}",
                  str(self.image), str(self.path))
+
+    def _appears(self):
+        for _ in range(100):
+            if self.path.exists():
+                return True
+            time.sleep(0.1)
+        return False
 
     def detach(self):
         if sys.platform == "darwin":
