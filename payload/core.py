@@ -1,0 +1,398 @@
+"""Find cards, copy footage, verify it, and only then delete it from the card."""
+
+import hashlib
+import json
+import mmap
+import os
+import re
+import shutil
+import stat
+import string
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+CHUNK = 4 * 1024 * 1024
+MANIFEST = "payload-manifest.txt"
+INCOMPLETE = " (INCOMPLETE)"
+
+# Everything inside these top-level card folders is treated as footage.
+FOOTAGE_DIRS = {"DCIM", "PRIVATE", "CONTENTS"}
+# Outside those folders, only these file types are.
+FOOTAGE_TYPES = {
+    ".mp4", ".mov", ".avi", ".mts", ".m2ts", ".crm", ".mxf",
+    ".jpg", ".jpeg", ".heic", ".dng", ".cr2", ".cr3", ".raw",
+    ".srt", ".lrf", ".lrv", ".thm", ".wav", ".osd",
+}
+SKIP_DIRS = {"system volume information", "$recycle.bin", "lost+found"}
+
+DEFAULT_CONFIG = {
+    "destination": "",
+    "delete_after": True,
+    "devices": [
+        {"name": "DJI Mini 2", "next": 1},
+        {"name": "RC Plane", "next": 1},
+        {"name": "FPV Drone", "next": 1},
+        {"name": "Canon", "next": 1},
+    ],
+}
+
+
+class PayloadError(Exception):
+    """A problem worth showing to the user as-is."""
+
+
+class Cancelled(PayloadError):
+    pass
+
+
+# ---------------------------------------------------------------- settings
+
+def config_path():
+    return Path(os.environ.get("PAYLOAD_CONFIG", Path.home() / ".payload.json"))
+
+
+def load_config():
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    try:
+        config.update(json.loads(config_path().read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        raise PayloadError(f"Could not read settings file {config_path()}: {e}")
+    return config
+
+
+def save_config(config):
+    path = config_path()
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def clean_name(name):
+    """Make a device name safe to use as a folder name on any OS."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", str(name)).strip().rstrip(". ")
+    if not name:
+        raise PayloadError("Device name cannot be empty.")
+    return name
+
+
+# ---------------------------------------------------------------- volumes
+
+def _mounted_paths():
+    if sys.platform == "win32":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetErrorMode(1)  # no "insert a disk" popups for empty readers
+        mask = kernel32.GetLogicalDrives()
+        system = os.environ.get("SystemDrive", "C:").upper()
+        for i, letter in enumerate(string.ascii_uppercase):
+            if mask & (1 << i) and f"{letter}:" != system:
+                yield f"{letter}:\\"
+    elif sys.platform == "darwin":
+        for entry in Path("/Volumes").iterdir():
+            if not entry.is_symlink():  # the startup disk is a symlink to /
+                yield str(entry)
+    else:
+        with open("/proc/mounts", encoding="utf-8", errors="surrogateescape") as f:
+            for line in f:
+                mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[1])
+                if mount.startswith(("/media/", "/run/media/", "/mnt/")):
+                    yield mount
+
+
+def list_volumes():
+    volumes = []
+    for path in _mounted_paths():
+        try:
+            usage = shutil.disk_usage(path)
+            has_dcim = os.path.isdir(os.path.join(path, "DCIM"))
+        except OSError:
+            continue  # empty card reader slot, or no permission
+        if not usage.total:
+            continue
+        volumes.append({"path": path, "free": usage.free, "total": usage.total, "card": has_dcim})
+    return volumes
+
+
+def same_volume(a, b):
+    return os.stat(a).st_dev == os.stat(b).st_dev
+
+
+def on_system_drive(path):
+    """True if path is on the computer's own disk rather than a card."""
+    home = Path.home()
+    return any(same_volume(path, p) for p in (home, Path(home.anchor)))
+
+
+def looks_like_footage_drive(path):
+    """True if path already holds Payload folders, so it is not a camera card."""
+    try:
+        return any((child / MANIFEST).is_file() for child in Path(path).iterdir() if child.is_dir())
+    except OSError:
+        return False
+
+
+def check_paths(source, destination):
+    if not source:
+        raise PayloadError("Choose the SD card.")
+    if not destination:
+        raise PayloadError("Choose the external drive folder.")
+    source, destination = Path(source), Path(destination)
+    if not source.is_dir():
+        raise PayloadError(f"Card not found: {source}")
+    if not destination.is_dir():
+        raise PayloadError(f"External drive folder not found: {destination}. Is the drive plugged in?")
+    source, destination = source.resolve(), destination.resolve()
+    if source == destination or source in destination.parents or destination in source.parents:
+        raise PayloadError("The card and the destination cannot be inside each other.")
+    if same_volume(source, destination):
+        raise PayloadError("The card and the destination are on the same drive. "
+                           "Choose a folder on the external drive.")
+    if on_system_drive(source):
+        raise PayloadError("That card location is on this computer's own disk. Choose the SD card.")
+    if looks_like_footage_drive(source):
+        raise PayloadError("That card location already holds Payload folders, so it looks like "
+                           "your footage drive. Check that the card and drive are not swapped.")
+    return source, destination
+
+
+# ---------------------------------------------------------------- planning
+
+def scan(source):
+    """Return [(relative_path, size, mtime_ns)] for the footage on a card."""
+    def fail(error):
+        raise PayloadError(f"Could not read the card: {error}")
+
+    files = []
+    for root, dirs, names in os.walk(source, onerror=fail):
+        dirs[:] = sorted(d for d in dirs
+                         if not d.startswith(".") and d.lower() not in SKIP_DIRS)
+        for name in sorted(names):
+            path = Path(root) / name
+            if name.startswith(".") or path.is_symlink():
+                continue
+            rel = path.relative_to(source)
+            in_footage_dir = len(rel.parts) > 1 and rel.parts[0].upper() in FOOTAGE_DIRS
+            if in_footage_dir or path.suffix.lower() in FOOTAGE_TYPES:
+                st = path.stat()
+                files.append((rel, st.st_size, st.st_mtime_ns))
+    return files
+
+
+def target_paths(files):
+    """Put files straight into the new folder, unless that would lose information."""
+    rels = [f[0] for f in files]
+    names = [r.name.lower() for r in rels]
+    structured = any(len(r.parts) > 1 and r.parts[0].upper() in {"PRIVATE", "CONTENTS"}
+                     for r in rels)
+    if structured or len(set(names)) != len(names) or MANIFEST in names:
+        return rels
+    return [Path(r.name) for r in rels]
+
+
+def next_number(destination, device):
+    name = device["name"]
+    pattern = re.compile(rf"{re.escape(name)} (\d+)({re.escape(INCOMPLETE)})?", re.IGNORECASE)
+    used = [int(m[1]) for p in Path(destination).iterdir() if (m := pattern.fullmatch(p.name))]
+    return max([int(device.get("next", 1)), *(n + 1 for n in used)])
+
+
+def preview(source, destination, device):
+    source, destination = check_paths(source, destination)
+    files = scan(source)
+    number = next_number(destination, device)
+    return {
+        "folder": f"{device['name']} {number}",
+        "count": len(files),
+        "bytes": sum(f[1] for f in files),
+        "free": shutil.disk_usage(destination).free,
+    }
+
+
+# ---------------------------------------------------------------- copying
+
+def _drop_cache(f):
+    """Ask the OS to forget a file so that verifying reads the drive, not RAM."""
+    if hasattr(os, "posix_fadvise"):
+        os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    elif sys.platform == "darwin":
+        import fcntl
+        fcntl.fcntl(f.fileno(), 48, 1)  # F_NOCACHE
+
+
+def _flush_to_disk(f):
+    f.flush()
+    os.fsync(f.fileno())
+    if sys.platform == "darwin":
+        import fcntl
+        try:
+            fcntl.fcntl(f.fileno(), 51)  # F_FULLFSYNC: empty the drive's own cache too
+        except OSError:
+            pass  # not supported on every filesystem
+
+
+def _open_unbuffered_windows(path):
+    """Open for reading with the Windows file cache switched off."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    name = os.path.abspath(path)
+    if not name.startswith("\\\\"):
+        name = "\\\\?\\" + name  # allow long paths
+    # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, NO_BUFFERING | SEQUENTIAL_SCAN
+    handle = create(name, 0x80000000, 1, None, 3, 0x20000000 | 0x08000000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return open(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb", buffering=0)
+
+
+def _copy(src, dst, tick):
+    digest = hashlib.sha256()
+    with open(src, "rb") as fin, open(dst, "xb") as fout:
+        while chunk := fin.read(CHUNK):
+            digest.update(chunk)
+            fout.write(chunk)
+            tick(len(chunk))
+        _flush_to_disk(fout)
+        _drop_cache(fout)
+    try:
+        st = os.stat(src)
+        os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))  # keep the shooting date
+    except OSError:
+        pass  # some drive formats refuse; the data is what matters
+    return digest.hexdigest()
+
+
+def _hash(path, tick):
+    digest = hashlib.sha256()
+    if sys.platform == "win32":
+        f = _open_unbuffered_windows(path)
+    else:
+        f = open(path, "rb", buffering=0)
+        _drop_cache(f)
+    # Unbuffered reads need a page-aligned buffer, which mmap provides.
+    with f, mmap.mmap(-1, CHUNK) as buffer, memoryview(buffer) as view:
+        while n := f.readinto(view):
+            with view[:n] as part:
+                digest.update(part)
+            tick(n)
+            if n < CHUNK:
+                break  # end of file; another unaligned read would fail on Windows
+    return digest.hexdigest()
+
+
+def _rename(src, dst):
+    """Rename, waiting out virus scanners and indexers that briefly hold files on Windows."""
+    for attempt in range(20):
+        try:
+            return os.rename(src, dst)
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.5)
+
+
+def _delete(path):
+    try:
+        path.unlink()
+    except PermissionError:
+        # Cameras can mark protected clips read-only, which Windows will not delete.
+        mode = path.stat().st_mode
+        if mode & stat.S_IWRITE:
+            raise
+        path.chmod(mode | stat.S_IWRITE)
+        path.unlink()
+
+
+def _sync_dir(path):
+    if os.name != "posix":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass  # not supported on every filesystem
+    finally:
+        os.close(fd)
+
+
+def offload(source, destination, device, delete_after=True,
+            progress=lambda phase, done, total, name: None,
+            cancelled=lambda: False):
+    """Copy a card into a new numbered folder, verify, then clear the card.
+
+    Nothing is deleted unless every file was copied and verified.
+    """
+    source, destination = check_paths(source, destination)
+    files = scan(source)
+    if not files:
+        raise PayloadError("No footage found on this card.")
+    total = sum(f[1] for f in files)
+    if total > shutil.disk_usage(destination).free:
+        raise PayloadError("Not enough free space on the external drive.")
+
+    number = next_number(destination, device)
+    final = destination / f"{device['name']} {number}"
+    working = destination / (final.name + INCOMPLETE)
+    working.mkdir()
+
+    def ticker(phase, name):
+        def tick(n):
+            nonlocal done
+            if cancelled():
+                raise Cancelled("Cancelled. Nothing was deleted from the card.")
+            done += n
+            progress(phase, done, total, name)
+        return tick
+
+    copied = []
+    done = 0
+    for (rel, size, mtime), target in zip(files, target_paths(files)):
+        out = working / target
+        out.parent.mkdir(parents=True, exist_ok=True)
+        digest = _copy(source / rel, out, ticker("Copying", rel.name))
+        copied.append((rel, size, mtime, target, digest))
+
+    done = 0
+    for rel, size, mtime, target, digest in copied:
+        out = working / target
+        if out.stat().st_size != size or _hash(out, ticker("Verifying", rel.name)) != digest:
+            raise PayloadError(f"Verification failed for {rel}. Nothing was deleted from the card. "
+                               "Check the external drive and cable, then try again.")
+
+    with open(working / MANIFEST, "w", encoding="utf-8", errors="backslashreplace") as f:
+        f.write(f"# {final.name}, copied {datetime.now():%Y-%m-%d %H:%M}\n")
+        f.writelines(f"{digest}  {target.as_posix()}\n" for *_, target, digest in copied)
+        _flush_to_disk(f)
+
+    for folder in {(working / c[3]).parent for c in copied} | {working}:
+        _sync_dir(folder)
+    _rename(working, final)
+    _sync_dir(destination)
+
+    result = {"folder": str(final), "number": number, "count": len(copied),
+              "bytes": total, "deleted": 0, "problems": []}
+    if delete_after:
+        for i, (rel, size, mtime, *_) in enumerate(copied, 1):
+            progress("Clearing card", i, len(copied), rel.name)
+            path = source / rel
+            try:
+                st = path.stat()
+                if (st.st_size, st.st_mtime_ns) != (size, mtime):
+                    result["problems"].append(f"{rel}: changed during the copy, left on card")
+                    continue
+                _delete(path)
+                result["deleted"] += 1
+            except OSError as e:
+                result["problems"].append(f"{rel}: could not delete ({e.strerror})")
+        if hasattr(os, "sync"):
+            os.sync()
+    return result

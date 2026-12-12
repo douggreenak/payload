@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payload</title>
+<link rel="icon" href="/icon.png">
+<style>
+  :root { --bg:#14171a; --panel:#1e2329; --line:#343b44; --text:#eef1f4; --dim:#9aa5b1;
+          --accent:#ffb000; --ok:#3ecf7a; --bad:#ff6b5e; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:640px; margin:0 auto; padding:24px 16px 48px; }
+  header { display:flex; align-items:center; gap:12px; margin-bottom:16px; }
+  header img { width:40px; height:40px; }
+  header button { margin-left:auto; padding:6px 14px; }
+  h1 { margin:0; letter-spacing:.14em; font-size:22px; color:var(--accent); }
+  h2 { margin:0 0 10px; font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+            padding:16px; margin-bottom:14px; }
+  .choices { display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:8px; }
+  button, input, select { font:inherit; color:var(--text); background:var(--bg);
+                  border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  button { cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  button.on { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+  input[type=text], select { width:100%; margin-bottom:8px; }
+  input[type=number] { width:100px; }
+  .go { width:100%; background:var(--accent); border-color:var(--accent); color:#171100;
+        font-weight:700; font-size:18px; padding:14px; }
+  .row { display:flex; gap:8px; margin-bottom:8px; }
+  .row input[type=text] { margin:0; flex:1; }
+  .dim { color:var(--dim); font-size:14px; }
+  .bad { color:var(--bad); } .ok { color:var(--ok); }
+  progress { width:100%; height:14px; accent-color:var(--accent); }
+  label.check { display:flex; gap:10px; align-items:center; margin-top:6px; }
+  summary { cursor:pointer; color:var(--dim); }
+  p { margin:8px 0; overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <header><img src="/icon.png" alt=""><h1>PAYLOAD</h1><button id="quit">Quit</button></header>
+
+  <section>
+    <h2>1 · Where did this card come from?</h2>
+    <div class="choices" id="devices"></div>
+  </section>
+
+  <section>
+    <h2>2 · SD card</h2>
+    <select id="volume"></select>
+    <input type="text" id="source" placeholder="Card location (or type a folder path)">
+  </section>
+
+  <section>
+    <h2>3 · External drive</h2>
+    <select id="drive"></select>
+    <input type="text" id="destination" placeholder="Folder on the external drive">
+    <label class="check"><input type="checkbox" id="delete"> Delete footage from the card after it is verified</label>
+  </section>
+
+  <section>
+    <p id="summary" class="dim"></p>
+    <button class="go" id="go" disabled>Offload</button>
+    <div id="job" hidden>
+      <p id="status"></p>
+      <progress id="bar" max="1" value="0"></progress>
+      <button id="cancel">Cancel</button>
+    </div>
+    <p id="message"></p>
+  </section>
+
+  <section>
+    <details>
+      <summary>Devices and folder names</summary>
+      <p class="dim">Folders are named after the device plus a number. To continue from an
+         existing count, set the next number (for example 13).</p>
+      <div id="editor"></div>
+      <button id="add">Add device</button>
+      <button id="save">Save devices</button>
+    </details>
+  </section>
+  <p class="dim" id="version"></p>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const token = location.hash.slice(1) || sessionStorage.getItem("payloadToken") || "";
+sessionStorage.setItem("payloadToken", token);
+history.replaceState(null, "", "/");
+
+let config = null, device = null, volumes = [], running = false, ready = false, seq = 0, stopped = false, lost = false;
+
+async function api(path, body = {}) {
+  let res;
+  try {
+    res = await fetch("/api/" + path, {method:"POST", headers:{"X-Token":token}, body:JSON.stringify(body)});
+  } catch (e) {
+    throw new Error("Payload is not running. Start it again from its launcher.");
+  }
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+
+const size = n => n >= 1e9 ? (n/1e9).toFixed(1) + " GB" : (n/1e6).toFixed(1) + " MB";
+
+function say(text, cls = "") { $("message").textContent = text; $("message").className = cls; }
+
+function el(tag, props = {}) { return Object.assign(document.createElement(tag), props); }
+
+function drawDevices() {
+  $("devices").replaceChildren(...config.devices.map(d => el("button", {
+    textContent: d.name, className: d.name === device ? "on" : "",
+    onclick: () => { device = d.name; drawDevices(); refreshPreview(); }
+  })));
+}
+
+function drawEditor() {
+  $("editor").replaceChildren(...config.devices.map(d => row(d.name, d.next)));
+}
+
+function row(name, next) {
+  const div = el("div", {className:"row"});
+  const remove = el("button", {textContent:"Remove", onclick: () => div.remove()});
+  div.append(el("input", {type:"text", value:name, ariaLabel:"Device name"}),
+             el("input", {type:"number", min:1, value:next, ariaLabel:"Next number"}), remove);
+  return div;
+}
+
+function drawVolumes() {
+  const fill = (select, list, label) => {
+    select.replaceChildren(el("option", {value:"", textContent:label}), ...list.map(v =>
+      el("option", {value:v.path, textContent:`${v.path}  (${size(v.free)} free of ${size(v.total)})`})));
+  };
+  fill($("volume"), volumes, volumes.length ? "Choose a detected drive…" : "No card detected yet");
+  fill($("drive"), volumes.filter(v => !v.card), "Choose a detected drive…");
+  $("volume").value = volumes.some(v => v.path === $("source").value) ? $("source").value : "";
+}
+
+async function saveSettings(devices = config.devices) {
+  const next = {destination:$("destination").value, delete_after:$("delete").checked, devices};
+  await api("save", next);
+  config = (await api("state")).config;
+}
+
+async function refreshPreview() {
+  const mine = ++seq;
+  ready = false; $("go").disabled = true;
+  if (running) return;
+  if (!device || !$("source").value || !config.destination) {
+    $("summary").textContent = "Pick a device, a card and a folder on the external drive.";
+    return;
+  }
+  $("summary").textContent = "Reading the card…";
+  try {
+    const p = await api("preview", {source:$("source").value, device});
+    if (mine !== seq) return;
+    $("summary").textContent = p.count
+      ? `${p.count} files (${size(p.bytes)}) → “${p.folder}”. ` +
+        (config.delete_after ? "They will be deleted from the card once verified." : "They will stay on the card.")
+      : "No footage found on this card.";
+    ready = p.count > 0;
+    $("go").disabled = !ready;
+  } catch (e) {
+    if (mine === seq) $("summary").textContent = e.message;
+  }
+}
+
+function showJob(job) {
+  const was = running;
+  running = job.state === "running";
+  $("job").hidden = !running;
+  $("go").hidden = running;
+  for (const c of document.querySelectorAll("#devices button, select, input, #save, #add, #editor button, #quit"))
+    c.disabled = running;
+  if (running) {
+    $("summary").textContent = "Do not unplug the card or the drive.";
+    $("status").textContent = `${job.phase} ${job.file}  ${Math.floor(100*job.done/job.total)}%`;
+    $("bar").value = job.done / job.total;
+    say("");
+  } else if (was && job.state === "done") {
+    const r = job.result;
+    let text = `Done. ${r.count} files copied and verified into ${r.folder}. `;
+    text += r.deleted ? `${r.deleted} deleted from the card. ` : "The card was not changed. ";
+    text += "Eject the card before removing it.";
+    if (r.problems.length) text += " Check these: " + r.problems.join("; ");
+    say(text, r.problems.length ? "bad" : "ok");
+  } else if (was && job.state === "error") {
+    say(job.message, "bad");
+  }
+  if (was && !running) api("state").then(s => { config = s.config; drawEditor(); refreshPreview(); });
+}
+
+async function poll() {
+  try {
+    const s = await api("state");
+    $("version").textContent = "Payload " + s.version;
+    if (JSON.stringify(s.volumes.map(v => v.path)) !== JSON.stringify(volumes.map(v => v.path))) {
+      volumes = s.volumes;
+      drawVolumes();
+      const cards = volumes.filter(v => v.card);
+      if (!running && cards.length === 1) { $("source").value = cards[0].path; $("volume").value = cards[0].path; }
+      refreshPreview();
+    }
+    showJob(s.job);
+    if (lost) { lost = false; say(""); }
+  } catch (e) {
+    lost = true;
+    say(e.message, "bad");
+  }
+  if (!stopped) setTimeout(poll, running ? 500 : 2000);
+}
+
+async function changed() {
+  try { await saveSettings(); say(""); } catch (e) { say(e.message, "bad"); }
+  refreshPreview();
+}
+
+$("volume").onchange = () => { $("source").value = $("volume").value; refreshPreview(); };
+$("source").onchange = () => { drawVolumes(); refreshPreview(); };
+$("drive").onchange = () => { if ($("drive").value) { $("destination").value = $("drive").value; changed(); } };
+$("destination").onchange = changed;
+$("delete").onchange = changed;
+$("add").onclick = () => $("editor").append(row("", 1));
+$("save").onclick = async () => {
+  try {
+    await saveSettings([...$("editor").children].map(r => {
+      const [name, next] = r.querySelectorAll("input");
+      return {name:name.value, next:next.value};
+    }));
+    if (!config.devices.some(d => d.name === device)) device = null;
+    drawDevices(); drawEditor(); say("Devices saved.", "ok"); refreshPreview();
+  } catch (e) { say(e.message, "bad"); }
+};
+$("go").onclick = async () => {
+  if (!ready) return;
+  $("go").disabled = true;
+  try {
+    await api("start", {source:$("source").value, device});
+    running = true;  // so a very quick job still reports its result
+    showJob((await api("state")).job);
+  } catch (e) { say(e.message, "bad"); refreshPreview(); }
+};
+$("quit").onclick = async () => {
+  try {
+    await api("quit");
+    stopped = true;
+    document.querySelector("main").replaceChildren(
+      el("p", {textContent:"Payload has quit. You can close this tab."}));
+  } catch (e) { say(e.message, "bad"); }
+};
+// Closing the page quits the app (a copy in progress finishes first).
+addEventListener("pagehide", () => {
+  if (!stopped) fetch("/api/closed", {method:"POST", headers:{"X-Token":token}, body:"{}", keepalive:true});
+});
+$("cancel").onclick = () => api("cancel").catch(e => say(e.message, "bad"));
+
+(async () => {
+  try {
+    config = (await api("state")).config;
+    $("destination").value = config.destination;
+    $("delete").checked = config.delete_after;
+    drawDevices(); drawEditor(); drawVolumes(); refreshPreview(); poll();
+  } catch (e) { say(e.message, "bad"); }
+})();
+</script>
+</body>
+</html>

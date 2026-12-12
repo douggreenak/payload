@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-15-intel, macos-latest]
+        python: ["3.9", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -t . -v
+
+  installer:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pyinstaller==6.*
+      - name: Install Inno Setup
+        if: runner.os == 'Windows'
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y }
+      - run: python packaging/build.py
+      - name: Fetch sample footage
+        run: python tests/fetch_samples.py samples
+      - name: Install on Linux and test
+        if: runner.os == 'Linux'
+        run: |
+          sudo dpkg -i dist/*.deb
+          python tests/e2e.py --app /opt/payload/Payload --samples samples
+      - name: Install on Windows and test
+        if: runner.os == 'Windows'
+        run: |
+          $setup = (Get-ChildItem dist\*-setup.exe).FullName
+          Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/ALLUSERS' -Wait
+          python tests/e2e.py --app "$env:ProgramFiles\Payload\Payload.exe" --samples samples
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install on macOS and test
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach dist/*.dmg
+          ditto /Volumes/Payload/Payload.app /Applications/Payload.app
+          hdiutil detach /Volumes/Payload
+          python tests/e2e.py --app /Applications/Payload.app/Contents/MacOS/Payload --samples samples
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.os }}
+          path: |
+            dist/*-setup.exe
+            dist/*.dmg
+            dist/*.deb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: installer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum * > SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Payload $GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
