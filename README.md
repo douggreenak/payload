@@ -99,8 +99,9 @@ port.
     python3 packaging/build.py                       # installer for this OS
     python3 -m payload                               # run the GTK app from source
 
-UI tests click through the installed app on virtual disks: `tests/ui_linux.py`,
-`tests/ui_windows.py` (both click real controls) and `tests/ui_mac.py` (the app
-drives itself through the same actions its buttons call). Virtual disks need
+UI tests run the installed app on virtual disks. `tests/ui_windows.py` operates the
+real controls through Windows UI Automation; `tests/ui_linux.py` triggers the GTK
+widgets from code; `tests/ui_mac.py` has the app drive itself through the same
+actions its buttons call. Virtual disks need
 administrator rights on Windows and passwordless sudo on Linux. CI runs all of
 them with networking blocked, and pushing a `v*` tag publishes the installers.

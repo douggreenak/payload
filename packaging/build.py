@@ -30,7 +30,7 @@ def windows():
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "packaging/engine.spec")
     target = DIST / "Payload"
     shutil.rmtree(target, ignore_errors=True)
-    run("dotnet", "publish", "windows/Payload.csproj", "-c", "Release", "-p:Platform=x64",
+    run("dotnet", "publish", "windows/Payload.csproj", "-c", "Release", "-p:Platform=x64", f"-p:Version={__version__}",
         "-o", str(target))
     shutil.copytree(DIST / "engine", target / "engine")
     # Ship the C++ runtime beside the app so a fresh, offline PC can run it.
