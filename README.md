@@ -5,19 +5,31 @@
 Offload drone and camera SD cards to an external drive on a field laptop. A native
 app on each system, fully offline.
 
+## Screenshots
+
+### Ready to offload
+
 | macOS (SwiftUI) | Windows (WinUI 3) | Linux (GTK 4 / libadwaita) |
 |---|---|---|
-| ![Payload on macOS](docs/screenshots/macos.png) | ![Payload on Windows](docs/screenshots/windows.png) | ![Payload on Linux](docs/screenshots/linux.png) |
+| ![macOS, ready to offload](docs/screenshots/macos.png) | ![Windows, ready to offload](docs/screenshots/windows.png) | ![Linux, ready to offload](docs/screenshots/linux.png) |
 
-<details><summary>More screenshots</summary>
+### Copied, verified and cleared
 
-| Finished offload | Devices and folder names |
-|---|---|
-| ![Done on macOS](docs/screenshots/macos-done.png) | ![Devices on macOS](docs/screenshots/macos-devices.png) |
-| ![Done on Windows](docs/screenshots/windows-done.png) | ![Devices on Windows](docs/screenshots/windows-devices.png) |
-| ![Done on Linux](docs/screenshots/linux-done.png) | |
+| macOS | Windows | Linux |
+|---|---|---|
+| ![macOS, offload finished](docs/screenshots/macos-done.png) | ![Windows, offload finished](docs/screenshots/windows-done.png) | ![Linux, offload finished](docs/screenshots/linux-done.png) |
 
-</details>
+### Devices and folder names
+
+| macOS | Windows | Linux |
+|---|---|---|
+| ![macOS device editor](docs/screenshots/macos-devices.png) | ![Windows device editor](docs/screenshots/windows-devices.png) | ![Linux device editor](docs/screenshots/linux-devices.png) |
+
+### During a copy (Linux)
+
+| Copying | Closing mid-copy | Cancelled |
+|---|---|---|
+| ![Copy in progress](docs/screenshots/linux-copying.png) | ![Confirmation before stopping](docs/screenshots/linux-stop.png) | ![Cancelled, card untouched](docs/screenshots/linux-cancelled.png) |
 
 ## Install
 
