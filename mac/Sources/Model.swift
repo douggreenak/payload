@@ -11,6 +11,7 @@ final class Model: ObservableObject {
     @Published var device = ""
     @Published var source = ""
     @Published var destination = ""
+    @Published var folder = ""
     @Published var deleteAfter = true
     @Published var summary = "Pick a device, a card and a folder on the external drive."
     @Published var ready = false
@@ -23,6 +24,7 @@ final class Model: ObservableObject {
 
     private var sequence = 0
     private var loaded = false
+    private var typing: Task<Void, Never>?
 
     func start() {
         do { try engine.launch() } catch {
@@ -58,7 +60,7 @@ final class Model: ObservableObject {
                 volumes = state.volumes
                 if replugged {
                     let cards = volumes.filter(\.card)
-                    if !running && cards.count == 1 { source = cards[0].path }
+                    if !running && cards.count == 1 { source = cards[0].path; folder = "" }
                     updatePreview()
                 }
             }
@@ -85,6 +87,7 @@ final class Model: ObservableObject {
             say(job.message ?? "", good: job.state == "done" && (job.result?.problems ?? []).isEmpty)
             Task {
                 if let state = try? await engine.send("state", as: EngineState.self) { take(state.config) }
+                if job.state == "done" { folder = "" }
                 updatePreview()
             }
         }
@@ -94,7 +97,10 @@ final class Model: ObservableObject {
         _ = try await engine.send("save", [
             "destination": destination,
             "delete_after": deleteAfter,
-            "devices": (list ?? devices).map { ["name": $0.name, "next": $0.next] },
+            "devices": (list ?? devices).map {
+                ["name": $0.name, "next": $0.next, "pattern": $0.pattern, "skip": $0.skip,
+                 "keep_folders": $0.keep_folders] as [String: Any]
+            },
         ], as: Empty.self)
         take(try await engine.send("state", as: EngineState.self).config)
     }
@@ -104,6 +110,18 @@ final class Model: ObservableObject {
         Task {
             do { try await save(); say("") } catch { say(error.localizedDescription) }
             updatePreview()
+        }
+    }
+
+    /// Wait for a pause in typing before reading the card again.
+    func folderTyped(_ text: String) {
+        folder = text
+        sequence += 1
+        ready = false
+        typing?.cancel()
+        typing = Task {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if !Task.isCancelled { updatePreview() }
         }
     }
 
@@ -119,7 +137,7 @@ final class Model: ObservableObject {
         summary = "Reading the card…"
         Task {
             do {
-                let preview = try await engine.send("preview", ["source": source, "device": device], as: Preview.self)
+                let preview = try await engine.send("preview", ["source": source, "device": device, "folder": folder], as: Preview.self)
                 if mine != sequence { return }
                 summary = preview.text
                 ready = preview.count > 0
@@ -134,7 +152,7 @@ final class Model: ObservableObject {
         ready = false
         Task {
             do {
-                _ = try await engine.send("start", ["source": source, "device": device], as: Empty.self)
+                _ = try await engine.send("start", ["source": source, "device": device, "folder": folder], as: Empty.self)
                 running = true  // so a very quick job still reports its result
                 await refresh()
             } catch {

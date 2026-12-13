@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 
 namespace Payload;
 
-public record Device(string name, int next);
+public record Device(string name, int next, string pattern = "", string skip = "", bool keep_folders = false);
 public record Config(string destination, bool delete_after, List<Device> devices);
 public record Volume(string path, string label, bool card);
 public record JobResult(List<string> problems);
@@ -18,6 +18,7 @@ public record Job(string state, string? phase, double? done, double? total, stri
                   string? message, JobResult? result);
 public record EngineState(string version, Config config, List<Volume> volumes, Job job);
 public record Preview(string text, int count);
+public record Found(string text);
 
 public sealed class EngineException : Exception
 {

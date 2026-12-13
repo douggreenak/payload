@@ -56,20 +56,46 @@ asks whether Payload may access removable volumes, choose **Allow**.
 1. Click the device the card came from.
 2. Insert the card. If it is the only card detected, it is selected for you.
 3. Choose the folder on the external drive (remembered next time).
-4. Check the summary line and click **Offload**.
-5. When it says Done, eject the card.
+4. Check the summary: it shows the full path being copied **from** and **to**.
+5. Click **Offload**. When it says Done, eject the card.
 
-Each offload makes a new folder such as `DJI Mini 2 1`, `DJI Mini 2 2`. Rename
-devices or set the next number under **Devices and folder names**.
+## Folder names
+
+Each offload makes a new numbered folder. Payload looks a few levels into the
+external drive and follows what is already there:
+
+| Already on the drive | Next folder |
+|---|---|
+| `DJI Mini 2 12` | `DJI Mini 2 13` |
+| `canon_007`, `canon_008` | `canon_009` |
+| `2026-05-01 Canon 3` | `<shooting date> Canon 4` |
+| `2025/Canon 8` | `<shooting year>/Canon 9` |
+| `Canon/7` | `Canon/8` |
+
+A device with nothing on the drive yet follows the style the others share, or
+starts as `<name> 1`. The summary says which folder it copied the style from.
+
+You can always override it:
+
+- **New folder name**: type any name (or `Trips/Alaska day 1`) for this one copy.
+  An existing folder is never written into.
+- **Folder pattern** (under **Devices…**): a fixed rule per device, built from
+  `{device}`, `{n}`, `{n:03}`, `{date}`, `{year}`, `{month}`, `{day}` and `/`.
+  For example `{year}/{device} {n:03}`. This is also how to keep using a folder
+  name that differs from the device, such as `DJI Drone {n}`.
+- **Next folder number**: the lowest number to use next.
+- **File types to leave on the card**: for example `LRF THM` to skip DJI's
+  preview files. Skipped files are not copied and not deleted.
+- **Keep the card's folder layout**: copy `DCIM/...` as it is, not one flat folder.
 
 The plane and the FPV drone both use an O4 Pro, so their cards look alike.
 Check which device is selected before you offload.
 
 ## What happens to your files
 
-1. Footage is copied into `<name> <number> (INCOMPLETE)`.
+1. Footage is copied into the new folder with ` (INCOMPLETE)` added to its name.
 2. Every copy is read back and compared with the original by SHA-256.
-3. The folder is renamed to `<name> <number>`.
+3. The ` (INCOMPLETE)` is removed.
 4. Only then are those files deleted from the card.
 
 If anything fails or you cancel, nothing is deleted. You can remove the

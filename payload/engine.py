@@ -13,7 +13,7 @@ import os
 import sys
 import threading
 
-from payload import __version__, core
+from payload import __version__, core, patterns
 
 
 def size_text(n):
@@ -56,8 +56,7 @@ class Engine:
         with self.lock:
             if self.busy():
                 raise core.PayloadError("Wait for the current copy to finish.")
-            devices = [{"name": core.clean_name(d["name"]), "next": max(1, int(d.get("next") or 1))}
-                       for d in devices]
+            devices = [self._tidy(d) for d in devices]
             if not devices:
                 raise core.PayloadError("Keep at least one device.")
             if len({d["name"].lower() for d in devices}) != len(devices):
@@ -66,26 +65,53 @@ class Engine:
                               "delete_after": bool(delete_after), "devices": devices})
         return {}
 
+    def _tidy(self, device):
+        name = core.clean_name(device["name"])
+        try:
+            pattern = patterns.check(device.get("pattern", ""))
+        except ValueError as e:
+            raise core.PayloadError(f"{name}: {e}")
+        return {"name": name, "next": max(1, int(device.get("next") or 1)), "pattern": pattern,
+                "skip": " ".join(str(device.get("skip", "")).split()),
+                "keep_folders": bool(device.get("keep_folders"))}
+
+    def found(self):
+        """Describe the naming styles already on the drive, for the device editor."""
+        destination = core.load_config()["destination"]
+        styles = []
+        if destination and os.path.isdir(destination):
+            styles = patterns.styles(patterns.folders(destination, core.MANIFEST))
+        if not styles:
+            return {"text": "No numbered folders found on the external drive yet."}
+        return {"text": "Already on the drive: "
+                        + ", ".join(f"{style} (up to {n})" for style, n in styles)}
+
     def _device(self, config, name):
         for device in config["devices"]:
             if device["name"] == name:
                 return device
         raise core.PayloadError("Choose which device this card came from.")
 
-    def preview(self, source, device):
+    def preview(self, source, device, folder=""):
         config = core.load_config()
-        info = core.preview(source, config["destination"], self._device(config, device))
+        info = core.preview(source, config["destination"], self._device(config, device),
+                            config["devices"], folder)
         if not info["count"]:
             info["text"] = "No footage found on this card."
         else:
             they = "It" if info["count"] == 1 else "They"
             fate = (f"{they} will be deleted from the card once verified." if config["delete_after"]
                     else f"{they} will stay on the card.")
-            info["text"] = (f"{files_text(info['count'])} ({size_text(info['bytes'])}) → "
-                            f"“{info['folder']}”. {fate}")
+            lines = [f"{files_text(info['count'])} ({size_text(info['bytes'])})",
+                     f"From: {info['from']}",
+                     f"To: {info['to']}",
+                     info["why"], fate]
+            if info["skipped"]:
+                lines.append(f"{files_text(info['skipped'])} of a skipped type will stay on the card.")
+            info["text"] = "\n".join(lines)
         return info
 
-    def start(self, source, device):
+    def start(self, source, device, folder=""):
         with self.lock:
             if self.busy():
                 raise core.PayloadError("A copy is already running.")
@@ -93,17 +119,19 @@ class Engine:
             chosen = self._device(config, device)
             self.cancel_requested.clear()
             self.job = {"state": "running", "phase": "Starting", "done": 0, "total": 1, "file": ""}
-            self.worker = threading.Thread(target=self._offload, args=(source, config, chosen))
+            self.worker = threading.Thread(target=self._offload,
+                                           args=(source, config, chosen, folder))
             self.worker.start()
         return {}
 
-    def _offload(self, source, config, device):
+    def _offload(self, source, config, device, folder):
         def progress(phase, done, total, name):
             self.job = {"state": "running", "phase": phase, "done": done,
                         "total": total or 1, "file": name}
         try:
             result = core.offload(source, config["destination"], device, config["delete_after"],
-                                  progress, self.cancel_requested.is_set)
+                                  progress, self.cancel_requested.is_set,
+                                  config["devices"], folder)
         except core.PayloadError as e:
             self.job = {"state": "error", "message": str(e)}
             return
@@ -112,7 +140,8 @@ class Engine:
                         "message": f"{e}. Check the card and the drive before trying again."}
             return
         # Remember the number so it is not reused on a different external drive.
-        device["next"] = result["number"] + 1
+        if result["number"] is not None:  # not a name typed by hand
+            device["next"] = result["number"] + 1
         try:
             core.save_config(config)
         except OSError as e:
@@ -130,7 +159,7 @@ class Engine:
             self.worker.join()
 
 
-COMMANDS = {"state", "save", "preview", "start", "cancel"}
+COMMANDS = {"state", "save", "preview", "start", "cancel", "found"}
 
 
 def serve(lines, out):

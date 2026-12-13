@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -9,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from payload import core, engine
+from payload import core, engine, patterns
 
 
 class Base(unittest.TestCase):
@@ -161,6 +162,102 @@ class SafetyTests(Base):
         self.assertEqual(core.clean_name('  A/B:"C". '), "ABC")
         with self.assertRaises(core.PayloadError):
             core.clean_name("../..")
+
+
+class PatternTests(Base):
+    def mkdirs(self, *names):
+        for name in names:
+            (self.drive / name).mkdir(parents=True)
+
+    def planned(self, name="Canon", devices=("Canon", "DJI Mini 2"), **device):
+        self.put("DCIM/a.mp4")
+        os.utime(self.card / "DCIM/a.mp4", (1_778_586_000, 1_778_586_000))  # 2026-05-12
+        device = {"name": name, "next": 1, **device}
+        return core.preview(self.card, self.drive, device, [{"name": n} for n in devices])
+
+    def test_learns_styles_from_the_drive(self):
+        for existing, expected in (
+                (["Canon 3"], "Canon 4"),
+                (["canon_007", "canon_008"], "canon_009"),
+                (["Canon-12"], "Canon-13"),
+                (["2026-01-02 Canon 3"], "2026-05-12 Canon 4"),
+                (["Canon 3 20260102"], "Canon 4"),  # one-off date note is dropped
+                (["20260101_Canon_1", "20260102_Canon_2"], "20260512_Canon_3"),
+                (["2025/Canon 1"], "2026/Canon 2"),
+                (["Canon/Canon 5"], "Canon/Canon 6"),
+                (["Canon/7"], "Canon/8"),
+                (["Canon 1 raw", "Canon 2 raw"], "Canon 3 raw"),
+                (["Canon 2 - wedding"], "Canon 3"),
+                (["Canon 1", "Canon 2", "Old/Canon 9"], "Canon 10"),
+                (["Canon 4 (INCOMPLETE)"], "Canon 5")):
+            with self.subTest(existing=existing):
+                shutil.rmtree(self.drive)
+                self.drive.mkdir()
+                self.mkdirs(*existing)
+                self.assertEqual(self.planned()["folder"], expected)
+
+    def test_new_device_follows_the_others(self):
+        self.mkdirs("2026/DJI Mini 2 4")
+        self.assertEqual(self.planned()["folder"], "2026/Canon 1")
+
+    def test_similar_names_do_not_mix(self):
+        self.mkdirs("FPV Drone 8", "DJI Mini 20 5")
+        both = ("Drone", "FPV Drone", "DJI Mini 2")
+        self.assertEqual(self.planned("Drone", both)["number"], 1)
+        self.assertEqual(self.planned("DJI Mini 2", both)["number"], 1)
+        self.assertEqual(self.planned("FPV Drone", both)["number"], 9)
+
+    def test_own_pattern_beats_the_drive(self):
+        self.mkdirs("Canon 3")
+        info = self.planned(pattern="{year}/{month}/{device} shoot {n:03}")
+        self.assertEqual(info["folder"], "2026/05/Canon shoot 004")  # counting continues
+        self.assertIn("your pattern", info["why"])
+
+    def test_pattern_with_other_words_continues_the_count(self):
+        self.mkdirs("DJI Drone 13")
+        info = self.planned("DJI Mini 2", pattern="DJI Drone {n}")
+        self.assertEqual(info["folder"], "DJI Drone 14")
+
+    def test_pattern_checks(self):
+        for bad in ("Canon", "{n}/clips", "../{n}", "a//{n}", "{nope} {n}", "a: {n}"):
+            with self.assertRaises(ValueError, msg=bad):
+                patterns.check(bad)
+        self.assertEqual(patterns.check("\\A\\B {n:02}/"), "A/B {n:02}")
+
+    def test_preview_shows_both_paths(self):
+        info = self.planned()
+        self.assertEqual(info["from"], str((self.card / "DCIM").resolve()))
+        self.assertEqual(info["to"], str((self.drive / "Canon 1").resolve()))
+
+    def test_typed_folder_name(self):
+        video = self.put("DCIM/a.mp4")
+        self.mkdirs("Taken")
+        for bad in ("Taken", "../outside", ".."):
+            with self.assertRaises(core.PayloadError, msg=bad):
+                self.run_offload(folder=bad)
+        self.assertTrue(video.exists())
+        result = self.run_offload(folder="Trips/Alaska day 1")
+        self.assertIsNone(result["number"])
+        self.assertTrue((self.drive / "Trips/Alaska day 1/a.mp4").exists())
+
+    def test_skipped_types_stay_on_card(self):
+        self.put("DCIM/a.mp4")
+        proxy = self.put("DCIM/a.LRF")
+        self.device["skip"] = "lrf, .thm"
+        self.assertEqual(self.run_offload()["count"], 1)
+        self.assertTrue(proxy.exists())
+        self.assertFalse((self.drive / "DJI Drone 1/a.LRF").exists())
+
+    def test_keep_card_folders(self):
+        self.put("DCIM/100MEDIA/a.mp4")
+        self.device["keep_folders"] = True
+        self.run_offload()
+        self.assertTrue((self.drive / "DJI Drone 1/DCIM/100MEDIA/a.mp4").exists())
+
+    def test_nested_footage_drive_is_not_a_card(self):
+        self.put("2026/Canon 1/" + core.MANIFEST)
+        with self.assertRaisesRegex(core.PayloadError, "footage drive"):
+            core.check_paths(self.card, self.drive)
 
 
 class EngineTests(Base):

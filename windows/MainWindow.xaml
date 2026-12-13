@@ -30,7 +30,9 @@
                 </Grid>
                 <ToggleSwitch x:Name="DeleteSwitch" Header="Delete from card after verifying" IsOn="True" Toggled="DeleteToggled" />
 
-                <TextBlock x:Name="Summary" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,8,0,0" />
+                <TextBox x:Name="FolderBox" Header="New folder name" PlaceholderText="Automatic" TextChanged="FolderTyped" />
+
+                <TextBlock x:Name="Summary" IsTextSelectionEnabled="True" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,8,0,0" />
                 <Button x:Name="OffloadButton" Content="Offload" HorizontalAlignment="Stretch" Height="44"
                         Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="Offload" />
                 <StackPanel x:Name="JobPanel" Spacing="8" Visibility="Collapsed">

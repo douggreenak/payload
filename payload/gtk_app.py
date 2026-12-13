@@ -88,6 +88,7 @@ class Window(Adw.ApplicationWindow):
         self.running = False
         self.ready = False
         self.sequence = 0
+        self.typing = 0
         self._build()
         self.connect("close-request", self._on_close)
         self.load()
@@ -121,7 +122,16 @@ class Window(Adw.ApplicationWindow):
         page.append(self.card.group)
         page.append(self.drive.group)
 
+        naming = Adw.PreferencesGroup(title="New folder")
+        self.folder = Adw.EntryRow(title="Folder name (leave blank for automatic)")
+        self.folder.connect("changed", self._folder_typed)
+        naming.add(self.folder)
+        self.naming = naming
+        page.append(naming)
+
         self.summary = self._label()
+        self.summary.set_selectable(True)
+        self.summary.set_focusable(False)
         page.append(self.summary)
         self.go = Gtk.Button(label="Offload", sensitive=False)
         self.go.add_css_class("suggested-action")
@@ -176,7 +186,22 @@ class Window(Adw.ApplicationWindow):
     def _device_toggled(self, button, name):
         if button.get_active():
             self.device = name
+            self.folder.set_text("")
             self.refresh_preview()
+
+    def _folder_typed(self, _):
+        """Wait for a pause in typing before reading the card again."""
+        if self.typing:
+            GLib.source_remove(self.typing)
+        self.sequence += 1
+        self.ready = False
+        self.go.set_sensitive(False)
+
+        def settled():
+            self.typing = 0
+            self.refresh_preview()
+            return False
+        self.typing = GLib.timeout_add(400, settled)
 
     # ---------------------------------------------------------------- state
 
@@ -213,6 +238,7 @@ class Window(Adw.ApplicationWindow):
                 cards = [v["path"] for v in volumes if v["card"]]
                 if not self.running and len(cards) == 1:
                     self.card.show(cards[0])
+                    self.folder.set_text("")
                 self.refresh_preview()
         self.show_job(state["job"])
 
@@ -220,7 +246,8 @@ class Window(Adw.ApplicationWindow):
         was, self.running = self.running, job["state"] == "running"
         self.job_box.set_visible(self.running)
         self.go.set_visible(not self.running)
-        for widget in (self.device_box, self.card.group, self.drive.group, self.edit_button):
+        for widget in (self.device_box, self.card.group, self.drive.group, self.naming,
+                       self.edit_button):
             widget.set_sensitive(not self.running)
         if self.running:
             self.summary.set_text("Do not unplug the card or the drive.")
@@ -232,6 +259,8 @@ class Window(Adw.ApplicationWindow):
             good = job["state"] == "done" and not result.get("problems")
             self.say(job["message"], "success" if good else "error")
             self.config = core.load_config()
+            if job["state"] == "done":
+                self.folder.set_text("")
             self.refresh_preview()
 
     def settings_changed(self):
@@ -256,7 +285,7 @@ class Window(Adw.ApplicationWindow):
             self.summary.set_text("Pick a device, a card and a folder on the external drive.")
             return
         self.summary.set_text("Reading the card…")
-        source, device = self.card.path, self.device
+        source, device, folder = self.card.path, self.device, self.folder.get_text()
 
         def show(info, error):
             if mine != self.sequence:
@@ -264,14 +293,14 @@ class Window(Adw.ApplicationWindow):
             self.summary.set_text(error or info["text"])
             self.ready = bool(info and info["count"])
             self.go.set_sensitive(self.ready)
-        in_background(lambda: self.engine.preview(source, device), show)
+        in_background(lambda: self.engine.preview(source, device, folder), show)
 
     def offload(self):
         if not self.ready:
             return
         self.go.set_sensitive(False)
         try:
-            self.engine.start(self.card.path, self.device)
+            self.engine.start(self.card.path, self.device, self.folder.get_text())
         except core.PayloadError as e:
             self.say(str(e), "error")
             return
@@ -281,44 +310,61 @@ class Window(Adw.ApplicationWindow):
     # ---------------------------------------------------------------- devices
 
     def edit_devices(self):
-        dialog = Adw.PreferencesDialog(title="Devices and folder names", content_height=520)
+        dialog = Adw.PreferencesDialog(title="Devices and folder names", content_height=640,
+                                       content_width=620)
         page = Adw.PreferencesPage()
         group = Adw.PreferencesGroup(
-            description="Folders are named after the device plus a number. To continue from "
-                        "an existing count, set the next number.")
+            description="Leave the pattern blank to follow how the drive is already organised. "
+                        "Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; "
+                        "use / for folders inside folders.\n\n"
+                        + GLib.markup_escape_text(self.engine.found()["text"]))
         page.add(group)
         rows = []
 
-        def add(name, number):
-            entry = Adw.EntryRow(title="Device name", text=name)
-            spin = Gtk.SpinButton.new_with_range(1, 100000, 1)
-            spin.set_value(number)
-            spin.set_valign(Gtk.Align.CENTER)
-            spin.set_tooltip_text("Next folder number")
+        def add(device, expanded=False):
+            row = Adw.ExpanderRow(expanded=expanded)
+            name = Adw.EntryRow(title="Device name", text=device["name"])
+            number = Adw.SpinRow.new_with_range(1, 100000, 1)
+            number.set_title("Next folder number (at least)")
+            number.set_value(device["next"])
+            pattern = Adw.EntryRow(title="Folder pattern (blank = follow the drive)",
+                                   text=device["pattern"])
+            skip = Adw.EntryRow(title="File types to leave on the card, e.g. LRF THM",
+                                text=device["skip"])
+            keep = Adw.SwitchRow(title="Keep the card's folder layout", active=device["keep_folders"])
+            for child in (name, number, pattern, skip, keep):
+                row.add_row(child)
+
+            def retitle(*_):
+                row.set_title(GLib.markup_escape_text(name.get_text() or "New device"))
+            name.connect("changed", retitle)
+            retitle()
+            item = (name, number, pattern, skip, keep)
             remove = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER,
                                 tooltip_text="Remove device")
             remove.add_css_class("flat")
-            item = (entry, spin)
-            remove.connect("clicked", lambda _: (group.remove(entry), rows.remove(item)))
-            entry.add_suffix(spin)
-            entry.add_suffix(remove)
-            group.add(entry)
+            remove.connect("clicked", lambda _: (group.remove(row), rows.remove(item)))
+            row.add_suffix(remove)
+            group.add(row)
             rows.append(item)
 
         for device in self.config["devices"]:
-            add(device["name"], device["next"])
+            add(device)
 
         actions = Adw.PreferencesGroup()
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
         more = Gtk.Button(label="Add device")
-        more.connect("clicked", lambda _: add("", 1))
+        more.connect("clicked", lambda _: add({**core.DEVICE_DEFAULTS, "name": ""}, True))
         save = Gtk.Button(label="Save")
         save.add_css_class("suggested-action")
         error = self._label()
         error.add_css_class("error")
 
         def commit(_):
-            devices = [{"name": e.get_text(), "next": s.get_value_as_int()} for e, s in rows]
+            devices = [{"name": name.get_text(), "next": int(number.get_value()),
+                        "pattern": pattern.get_text(), "skip": skip.get_text(),
+                        "keep_folders": keep.get_active()}
+                       for name, number, pattern, skip, keep in rows]
             try:
                 self.engine.save(self.drive.path, self.delete.get_active(), devices)
             except (core.PayloadError, OSError) as problem:

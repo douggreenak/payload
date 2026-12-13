@@ -147,6 +147,23 @@ def main():
                           if p.name in expected}
                 check(actual == expected, f"{folder}: {len(expected)} files identical")
 
+            print("Follow the drive's own naming, and a typed name")
+            (drive.path / "Canon/2025-06-01_Canon_041").mkdir(parents=True)
+            fill(card.path, ["DCIM/100CANON/IMG_0009.JPG"], pool)
+            preview = api("preview", source=str(card.path), device="Canon")
+            check(preview["folder"].startswith("Canon/") and preview["folder"].endswith("_Canon_042"),
+                  f"matched the drive: {preview['folder']}")
+            check(f"From: {preview['from']}" in preview["text"] and f"To: {preview['to']}" in preview["text"],
+                  "preview shows both paths")
+            result = api.offload(card.path, "Canon")
+            check(Path(result["folder"]) == Path(preview["to"]), "copied where the preview said")
+            fill(card.path, ["DCIM/100CANON/IMG_0010.JPG"], pool)
+            check("error" not in api("start", source=str(card.path), device="Canon",
+                                     folder="Trips/First flight"), "copy started")
+            while api("state")["job"]["state"] == "running":
+                time.sleep(0.1)
+            check((drive.path / "Trips/First flight/IMG_0010.JPG").is_file(), "typed folder name used")
+
             swapped = api("preview", source=str(drive.path), device="Canon")
             check("error" in swapped, "choosing the footage drive as the card is refused")
             app.stdin.close()

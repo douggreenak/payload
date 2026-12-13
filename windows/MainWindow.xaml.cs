@@ -23,7 +23,8 @@ public sealed partial class MainWindow : Window
     private List<Volume> drives = new();
     private string device = "", source = "";
     private bool loading = true, filling, running, ready, closing;
-    private int sequence;
+    private int sequence, typing;
+    private string folder = "";
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -72,7 +73,11 @@ public sealed partial class MainWindow : Window
             volumes = state.volumes;
             drives = volumes.Where(v => !v.card).ToList();
             var cards = volumes.Where(v => v.card).ToList();
-            if (replugged && !running && cards.Count == 1) SetSource(cards[0].path);
+            if (replugged && !running && cards.Count == 1)
+            {
+                SetSource(cards[0].path);
+                ClearFolder();
+            }
             Fill(CardBox, volumes, source, "No card detected yet");
             Fill(DriveBox, drives, config.destination, "No drive detected");
             if (replugged) _ = UpdatePreview();
@@ -111,6 +116,7 @@ public sealed partial class MainWindow : Window
             button.Checked += (sender, e) =>
             {
                 device = name;
+                ClearFolder();
                 foreach (var other in DeviceGrid.Children.OfType<ToggleButton>())
                     if (other != sender) other.IsChecked = false;
                 _ = UpdatePreview();
@@ -121,6 +127,25 @@ public sealed partial class MainWindow : Window
             Grid.SetColumn(button, i % 4);
             DeviceGrid.Children.Add(button);
         }
+    }
+
+    private void ClearFolder()
+    {
+        folder = "";
+        FolderBox.Text = "";
+    }
+
+    // Wait for a pause in typing before reading the card again.
+    private async void FolderTyped(object sender, TextChangedEventArgs e)
+    {
+        if (FolderBox.Text == folder) return; // cleared by the app
+        folder = FolderBox.Text;
+        sequence++;
+        ready = false;
+        OffloadButton.IsEnabled = false;
+        int mine = ++typing;
+        await Task.Delay(400);
+        if (mine == typing) await UpdatePreview();
     }
 
     private void SetSource(string path)
@@ -216,7 +241,8 @@ public sealed partial class MainWindow : Window
         Summary.Text = "Reading the card…";
         try
         {
-            var preview = await engine.Send<Preview>("preview", new() { ["source"] = source, ["device"] = device });
+            var preview = await engine.Send<Preview>("preview",
+                new() { ["source"] = source, ["device"] = device, ["folder"] = folder });
             if (mine != sequence) return;
             Summary.Text = preview.text;
             ready = preview.count > 0;
@@ -240,7 +266,7 @@ public sealed partial class MainWindow : Window
         running = job.state == "running";
         JobPanel.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         OffloadButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
-        foreach (var control in new Control[] { CardBox, DriveBox, CardBrowse, DriveBrowse, DeleteSwitch, DevicesButton }
+        foreach (var control in new Control[] { CardBox, DriveBox, CardBrowse, DriveBrowse, DeleteSwitch, DevicesButton, FolderBox }
                      .Concat(DeviceGrid.Children.OfType<Control>()))
             control.IsEnabled = !running;
         if (running)
@@ -253,6 +279,7 @@ public sealed partial class MainWindow : Window
         else if (was)
         {
             Say(job.message ?? "", job.state == "done" && (job.result?.problems.Count ?? 0) == 0);
+            if (job.state == "done") ClearFolder();
             _ = Reload();
         }
     }
@@ -269,7 +296,7 @@ public sealed partial class MainWindow : Window
         OffloadButton.IsEnabled = false;
         try
         {
-            await engine.Send("start", new() { ["source"] = source, ["device"] = device });
+            await engine.Send("start", new() { ["source"] = source, ["device"] = device, ["folder"] = folder });
             running = true; // so a very quick job still reports its result
             ShowJob((await engine.Send<EngineState>("state")).job);
         }
@@ -291,26 +318,48 @@ public sealed partial class MainWindow : Window
         var rows = new StackPanel { Spacing = 8 };
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Colors.IndianRed) };
 
-        void Add(string name, int next)
+        var entries = new List<Func<Device>>();
+
+        void Add(Device d, bool open)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            var remove = new Button { Content = "Remove" };
-            remove.Click += (_, _) => rows.Children.Remove(row);
-            row.Children.Add(new TextBox { Text = name, Width = 200, PlaceholderText = "Device name" });
-            row.Children.Add(new NumberBox { Value = next, Minimum = 1, Width = 90 });
-            row.Children.Add(remove);
+            var name = new TextBox { Header = "Device name", Text = d.name };
+            var next = new NumberBox { Header = "Next folder number (at least)", Value = d.next, Minimum = 1 };
+            var pattern = new TextBox { Header = "Folder pattern", Text = d.pattern, PlaceholderText = "Follow the drive" };
+            var skip = new TextBox { Header = "File types to leave on the card", Text = d.skip, PlaceholderText = "e.g. LRF THM" };
+            var keep = new ToggleSwitch { Header = "Keep the card's folder layout", IsOn = d.keep_folders };
+            var remove = new Button { Content = "Remove device" };
+            var fields = new StackPanel { Spacing = 8 };
+            foreach (var field in new FrameworkElement[] { name, next, pattern, skip, keep, remove })
+                fields.Children.Add(field);
+            var row = new Expander
+            {
+                Header = d.name == "" ? "New device" : d.name,
+                Content = fields,
+                IsExpanded = open,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            };
+            name.TextChanged += (_, _) => row.Header = name.Text == "" ? "New device" : name.Text;
+            Func<Device> read = () => new Device(name.Text,
+                double.IsNaN(next.Value) ? 1 : (int)next.Value, pattern.Text, skip.Text, keep.IsOn);
+            remove.Click += (_, _) => { rows.Children.Remove(row); entries.Remove(read); };
+            entries.Add(read);
             rows.Children.Add(row);
         }
 
-        foreach (var d in config.devices) Add(d.name, d.next);
+        foreach (var d in config.devices) Add(d, false);
         var more = new Button { Content = "Add device" };
-        more.Click += (_, _) => Add("", 1);
-        var panel = new StackPanel { Spacing = 12 };
+        more.Click += (_, _) => Add(new Device("", 1), true);
+        string found = "";
+        try { found = (await engine.Send<Found>("found")).text; }
+        catch (EngineException problem) { error.Text = problem.Message; }
+        var panel = new StackPanel { Spacing = 12, MinWidth = 420 };
         panel.Children.Add(new TextBlock
         {
-            Text = "Folders are named after the device plus a number. To continue from an existing count, set the next number.",
+            Text = "Leave the pattern blank to follow how the drive is already organised. Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; use / for folders inside folders.",
             TextWrapping = TextWrapping.Wrap,
         });
+        panel.Children.Add(new TextBlock { Text = found, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         panel.Children.Add(rows);
         panel.Children.Add(more);
         panel.Children.Add(error);
@@ -327,9 +376,7 @@ public sealed partial class MainWindow : Window
         dialog.PrimaryButtonClick += async (sender, args) =>
         {
             var deferral = args.GetDeferral();
-            var devices = rows.Children.OfType<StackPanel>().Select(row => new Device(
-                ((TextBox)row.Children[0]).Text,
-                double.IsNaN(((NumberBox)row.Children[1]).Value) ? 1 : (int)((NumberBox)row.Children[1]).Value)).ToList();
+            var devices = entries.Select(read => read()).ToList();
             try
             {
                 await Save(devices);

@@ -4,6 +4,9 @@ import Foundation
 struct Device: Codable, Equatable {
     var name: String
     var next: Int
+    var pattern: String
+    var skip: String
+    var keep_folders: Bool
 }
 
 struct Config: Codable {
@@ -42,6 +45,10 @@ struct EngineState: Codable {
 struct Preview: Codable {
     var text: String
     var count: Int
+}
+
+struct Found: Codable {
+    var text: String
 }
 
 struct Empty: Codable {}

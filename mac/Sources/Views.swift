@@ -11,7 +11,7 @@ struct ContentView: View {
                         ForEach(model.devices, id: \.name) { device in
                             Toggle(isOn: Binding(
                                 get: { model.device == device.name },
-                                set: { _ in model.device = device.name; model.updatePreview() })
+                                set: { _ in model.device = device.name; model.folder = ""; model.updatePreview() })
                             ) {
                                 Text(device.name).frame(maxWidth: .infinity)
                             }
@@ -56,7 +56,18 @@ struct ContentView: View {
 
     private var footer: some View {
         VStack(spacing: 10) {
+            HStack {
+                Text("New folder name")
+                TextField("New folder name", text: Binding(
+                    get: { model.folder }, set: { if $0 != model.folder { model.folderTyped($0) } }),
+                    prompt: Text("Automatic"))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .disabled(model.running)
+            }
             Text(model.summary).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
             if model.running {
                 Text(model.status).lineLimit(1).truncationMode(.middle)
                 ProgressView(value: model.progress)
@@ -108,47 +119,81 @@ struct ContentView: View {
 struct DeviceEditor: View {
     struct Row: Identifiable {
         let id = UUID()
-        var name: String
-        var next: Int
+        var device: Device
+        var open = false
     }
 
     @ObservedObject var model: Model
     @State private var rows: [Row] = []
     @State private var error = ""
+    @State private var found = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Devices and folder names").font(.headline)
-            Text("Folders are named after the device plus a number. To continue from an existing count, set the next number.")
+            Text("Leave the pattern blank to follow how the drive is already organised. Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; use / for folders inside folders.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach($rows) { $row in
-                HStack {
-                    TextField("Device name", text: $row.name)
-                    TextField("Next number", value: $row.next, format: .number.grouping(.never))
-                        .frame(width: 70)
-                    Button { rows.removeAll { $0.id == row.id } } label: { Image(systemName: "trash") }
-                        .help("Remove device")
+            Text(found).foregroundStyle(.secondary).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach($rows) { $row in
+                        DisclosureGroup(isExpanded: $row.open) {
+                            Grid(alignment: .leading, verticalSpacing: 6) {
+                                field("Name") { TextField("Device name", text: $row.device.name) }
+                                field("Next number") {
+                                    TextField("Next number", value: $row.device.next, format: .number.grouping(.never))
+                                        .frame(width: 80)
+                                }
+                                field("Pattern") {
+                                    TextField("Pattern", text: $row.device.pattern, prompt: Text("Follow the drive"))
+                                }
+                                field("Leave on card") {
+                                    TextField("File types", text: $row.device.skip, prompt: Text("e.g. LRF THM"))
+                                }
+                                field("Keep card folders") {
+                                    Toggle("Keep the card's folders", isOn: $row.device.keep_folders)
+                                }
+                            }
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            Button("Remove Device") { rows.removeAll { $0.id == row.id } }
+                        } label: {
+                            Text(row.device.name.isEmpty ? "New device" : row.device.name)
+                        }
+                    }
                 }
-                .labelsHidden()
+                .padding(.trailing, 8)
             }
+            .frame(height: 300)
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
             HStack {
-                Button("Add Device") { rows.append(Row(name: "", next: 1)) }
+                Button("Add Device") {
+                    rows.append(Row(device: Device(name: "", next: 1, pattern: "", skip: "", keep_folders: false), open: true))
+                }
                 Spacer()
                 Button("Cancel") { model.editing = false }.keyboardShortcut(.cancelAction)
                 Button("Save") { save() }.keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 420)
-        .onAppear { rows = model.devices.map { Row(name: $0.name, next: $0.next) } }
+        .frame(width: 460)
+        .onAppear { rows = model.devices.enumerated().map { Row(device: $0.element, open: $0.offset == 0) } }
+        .task { found = (try? await model.engine.send("found", as: Found.self))?.text ?? "" }
+    }
+
+    private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        GridRow {
+            Text(label)
+            content()
+        }
     }
 
     private func save() {
         Task {
             do {
-                try await model.save(rows.map { Device(name: $0.name, next: $0.next) })
+                try await model.save(rows.map(\.device))
                 model.editing = false
                 model.updatePreview()
             } catch {

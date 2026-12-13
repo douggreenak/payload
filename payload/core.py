@@ -13,6 +13,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from payload import patterns
+
 CHUNK = 4 * 1024 * 1024
 MANIFEST = "payload-manifest.txt"
 INCOMPLETE = " (INCOMPLETE)"
@@ -26,6 +28,13 @@ FOOTAGE_TYPES = {
     ".srt", ".lrf", ".lrv", ".thm", ".wav", ".osd",
 }
 SKIP_DIRS = {"system volume information", "$recycle.bin", "lost+found"}
+
+DEVICE_DEFAULTS = {
+    "next": 1,
+    "pattern": "",          # empty: follow whatever the external drive already does
+    "skip": "",             # file types to leave on the card, e.g. "LRF THM"
+    "keep_folders": False,  # keep the card's folders instead of one flat folder
+}
 
 DEFAULT_CONFIG = {
     "destination": "",
@@ -61,6 +70,7 @@ def load_config():
         pass
     except (OSError, ValueError) as e:
         raise PayloadError(f"Could not read settings file {config_path()}: {e}")
+    config["devices"] = [{**DEVICE_DEFAULTS, **d} for d in config["devices"]]
     return config
 
 
@@ -129,10 +139,8 @@ def on_system_drive(path):
 
 def looks_like_footage_drive(path):
     """True if path already holds Payload folders, so it is not a camera card."""
-    try:
-        return any((child / MANIFEST).is_file() for child in Path(path).iterdir() if child.is_dir())
-    except OSError:
-        return False
+    return any(os.path.isfile(os.path.join(path, folder, MANIFEST))
+               for folder in patterns.folders(path, MANIFEST))
 
 
 def check_paths(source, destination):
@@ -182,34 +190,91 @@ def scan(source):
     return files
 
 
-def target_paths(files):
+def skip_types(device):
+    words = re.split(r"[\s,;]+", str(device.get("skip", "")).lower())
+    return {"." + w.lstrip("*.") for w in words if w.lstrip("*.")}
+
+
+def target_paths(files, keep_folders=False):
     """Put files straight into the new folder, unless that would lose information."""
     rels = [f[0] for f in files]
     names = [r.name.lower() for r in rels]
     structured = any(len(r.parts) > 1 and r.parts[0].upper() in {"PRIVATE", "CONTENTS"}
                      for r in rels)
-    if structured or len(set(names)) != len(names) or MANIFEST in names:
+    if keep_folders or structured or len(set(names)) != len(names) or MANIFEST in names:
         return rels
     return [Path(r.name) for r in rels]
 
 
-def next_number(destination, device):
+def plan_folder(destination, device, when, devices=(), override=""):
+    """Choose the new folder: (relative path, number or None, why this name)."""
+    override = str(override or "").strip()
+    if override:
+        parts = override.replace("\\", "/").strip("/").split("/")
+        relative = "/".join(clean_name(p) for p in parts)
+        final = destination / relative
+        if destination not in final.resolve().parents:
+            raise PayloadError("The new folder has to be inside the external drive folder.")
+        if final.exists() or final.with_name(final.name + INCOMPLETE).exists():
+            raise PayloadError(f"“{relative}” already exists on the drive. Choose a new folder name.")
+        return relative, None, "Name typed by you."
+
     name = device["name"]
-    pattern = re.compile(rf"{re.escape(name)} (\d+)({re.escape(INCOMPLETE)})?", re.IGNORECASE)
-    used = [int(m[1]) for p in Path(destination).iterdir() if (m := pattern.fullmatch(p.name))]
-    return max([int(device.get("next", 1)), *(n + 1 for n in used)])
+    names = [d["name"] for d in devices] or [name]
+    existing = patterns.folders(destination, MANIFEST)
+    found = patterns.matches(existing, name, names)
+    if device.get("pattern"):
+        try:
+            pattern = patterns.check(device["pattern"])
+        except ValueError as e:
+            raise PayloadError(f"{name}: {e}")
+        why = f"Using your pattern “{pattern}”."
+    elif learned := patterns.learn(found):
+        pattern, example = learned
+        why = f"Matches “{example}” already on the drive."
+    elif borrowed := patterns.borrow(existing, names):
+        pattern, example = borrowed
+        why = f"Follows the style of “{example}” on the drive."
+    else:
+        pattern = patterns.DEFAULT
+        why = f"No {name} folders on the drive yet."
+
+    used = [m[2] for m in found] + patterns.numbers(existing, pattern, name)
+    number = max([int(device.get("next", 1)), *(n + 1 for n in used)])
+    for number in range(number, number + 10000):
+        relative = patterns.render(pattern, name, number, when)
+        final = destination / relative
+        if not (final.exists() or final.with_name(final.name + INCOMPLETE).exists()):
+            break
+    return relative, number, why
 
 
-def preview(source, destination, device):
+def plan(source, destination, device, devices=(), override=""):
+    """Everything an offload is about to do, without changing anything."""
     source, destination = check_paths(source, destination)
-    files = scan(source)
-    number = next_number(destination, device)
+    everything = scan(source)
+    skipped = skip_types(device)
+    files = [f for f in everything if f[0].suffix.lower() not in skipped]
+    # Name folders by when the footage was shot, not when it was copied.
+    when = datetime.fromtimestamp(min(f[2] for f in files) / 1e9) if files else datetime.now()
+    relative, number, why = plan_folder(destination, device, when, devices, override)
+    parents = [f[0].parent.parts for f in files]
+    common = os.path.commonpath([os.path.join(*p) if p else "." for p in parents]) if files else "."
     return {
-        "folder": f"{device['name']} {number}",
-        "count": len(files),
-        "bytes": sum(f[1] for f in files),
-        "free": shutil.disk_usage(destination).free,
+        "source": source, "destination": destination, "files": files,
+        "skipped": len(everything) - len(files),
+        "from": str(source / common), "to": str(destination / relative),
+        "folder": relative, "number": number, "why": why,
     }
+
+
+def preview(source, destination, device, devices=(), override=""):
+    info = plan(source, destination, device, devices, override)
+    files = info.pop("files")
+    destination = info.pop("destination")
+    del info["source"]
+    return {**info, "count": len(files), "bytes": sum(f[1] for f in files),
+            "free": shutil.disk_usage(destination).free}
 
 
 # ---------------------------------------------------------------- copying
@@ -326,23 +391,23 @@ def _sync_dir(path):
 
 def offload(source, destination, device, delete_after=True,
             progress=lambda phase, done, total, name: None,
-            cancelled=lambda: False):
+            cancelled=lambda: False, devices=(), folder=""):
     """Copy a card into a new numbered folder, verify, then clear the card.
 
     Nothing is deleted unless every file was copied and verified.
     """
-    source, destination = check_paths(source, destination)
-    files = scan(source)
+    info = plan(source, destination, device, devices, folder)
+    source, destination, files = info["source"], info["destination"], info["files"]
     if not files:
         raise PayloadError("No footage found on this card.")
     total = sum(f[1] for f in files)
     if total > shutil.disk_usage(destination).free:
         raise PayloadError("Not enough free space on the external drive.")
 
-    number = next_number(destination, device)
-    final = destination / f"{device['name']} {number}"
-    working = destination / (final.name + INCOMPLETE)
-    working.mkdir()
+    number = info["number"]
+    final = destination / info["folder"]
+    working = final.with_name(final.name + INCOMPLETE)
+    working.mkdir(parents=True)
 
     def ticker(phase, name):
         def tick(n):
@@ -355,7 +420,7 @@ def offload(source, destination, device, delete_after=True,
 
     copied = []
     done = 0
-    for (rel, size, mtime), target in zip(files, target_paths(files)):
+    for (rel, size, mtime), target in zip(files, target_paths(files, device.get("keep_folders"))):
         out = working / target
         out.parent.mkdir(parents=True, exist_ok=True)
         digest = _copy(source / rel, out, ticker("Copying", rel.name))
@@ -376,7 +441,10 @@ def offload(source, destination, device, delete_after=True,
     for folder in {(working / c[3]).parent for c in copied} | {working}:
         _sync_dir(folder)
     _rename(working, final)
-    _sync_dir(destination)
+    for parent in final.parents:  # a pattern may have made new parent folders
+        _sync_dir(parent)
+        if parent == destination:
+            break
 
     result = {"folder": str(final), "number": number, "count": len(copied),
               "bytes": total, "deleted": 0, "problems": []}
