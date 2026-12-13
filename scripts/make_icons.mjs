@@ -27,7 +27,6 @@ try {
     await sleep(400);
     png[n] = Buffer.from((await send("Page.captureScreenshot")).data, "base64");
   }
-  writeFileSync(root + "payload/icon.png", png[256]);
   writeFileSync(root + "assets/icon-512.png", png[512]);
 
   // ICO: a directory of PNG images.
