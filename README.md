@@ -2,30 +2,42 @@
 
 [![CI](https://github.com/douggreenak/payload/actions/workflows/ci.yml/badge.svg)](https://github.com/douggreenak/payload/actions/workflows/ci.yml)
 
-Offload drone and camera SD cards to an external drive on a field laptop
-(Windows, macOS, Linux). Works offline.
+Offload drone and camera SD cards to an external drive on a field laptop. A native
+app on each system, fully offline.
+
+| macOS (SwiftUI) | Windows (WinUI 3) | Linux (GTK 4 / libadwaita) |
+|---|---|---|
+| ![Payload on macOS](docs/screenshots/macos.png) | ![Payload on Windows](docs/screenshots/windows.png) | ![Payload on Linux](docs/screenshots/linux.png) |
+
+<details><summary>More screenshots</summary>
+
+| Finished offload | Devices and folder names |
+|---|---|
+| ![Done on macOS](docs/screenshots/macos-done.png) | ![Devices on macOS](docs/screenshots/macos-devices.png) |
+| ![Done on Windows](docs/screenshots/windows-done.png) | ![Devices on Windows](docs/screenshots/windows-devices.png) |
+| ![Done on Linux](docs/screenshots/linux-done.png) | |
+
+</details>
 
 ## Install
 
-Download from the [latest release](https://github.com/douggreenak/payload/releases/latest).
-Do this before you go into the field. Nothing else needs to be installed.
+Download from the [latest release](https://github.com/douggreenak/payload/releases/latest)
+**before you go into the field**. After that no internet connection is needed.
 
 | System | File | Install |
 |---|---|---|
-| Windows 10/11 | `...-windows-setup.exe` | Run it. It is not code-signed, so choose **More info → Run anyway** if SmartScreen asks. |
-| Mac, Intel | `...-macos-intel.dmg` | Open it and drag Payload to Applications. |
+| Windows 10 (1809+) / 11 | `...-windows-setup.exe` | Run it. It is not code-signed, so choose **More info → Run anyway** if SmartScreen asks. |
+| Mac, Intel (macOS 13+) | `...-macos-intel.dmg` | Open it and drag Payload to Applications. |
 | Mac, Apple silicon | `...-macos-apple-silicon.dmg` | Same. |
-| Linux (Debian, Ubuntu) | `payload_..._amd64.deb` | `sudo apt install ./payload_*_amd64.deb` |
+| Ubuntu 24.04+ / Debian 13 | `payload_..._all.deb` | `sudo apt install ./payload_*_all.deb` |
+
+The Windows and Mac installers contain everything they need. The Linux package
+uses the system's Python, GTK 4 and libadwaita, which Ubuntu Desktop already has;
+on other desktops install it while online so `apt` can fetch them.
 
 The Mac app is not notarized. The first time, macOS will block it: open
 **System Settings → Privacy & Security** and choose **Open Anyway**. When macOS
 asks whether Payload may access removable volumes, choose **Allow**.
-
-Payload opens in your web browser and only listens on the laptop itself. Close
-the page or click **Quit** to exit; a copy in progress finishes first.
-
-To run from source instead (Python 3.9+, no packages), use `Payload.bat`,
-`Payload.command`, or `python3 -m payload`.
 
 ## Use
 
@@ -65,12 +77,30 @@ structure is kept. Each folder gets a `payload-manifest.txt` of checksums.
   disk, and drives that already hold Payload folders.
 - Settings are stored in `.payload.json` in your home folder.
 
+## How it is built
+
+`payload/core.py` does the copying, verifying and deleting, and is the only code
+that touches your files. The GTK app calls it directly. The SwiftUI and WinUI apps
+run it as a bundled helper and talk to it over pipes, so nothing opens a network
+port.
+
+| Folder | What it is |
+|---|---|
+| `payload/` | Engine and the GTK app |
+| `mac/` | SwiftUI app |
+| `windows/` | WinUI 3 app |
+| `packaging/` | `.deb`, `.dmg` and Windows installer |
+
 ## Development
 
     python3 -m unittest discover -s tests -t .       # unit tests
     python3 tests/fetch_samples.py samples           # real camera files
-    python3 tests/e2e.py --samples samples           # card -> app -> drive, on virtual disks
-    pip install pyinstaller && python3 packaging/build.py   # installer for this OS
+    python3 tests/e2e.py --samples samples           # card -> engine -> drive, on virtual disks
+    python3 packaging/build.py                       # installer for this OS
+    python3 -m payload                               # run the GTK app from source
 
-The end-to-end test needs administrator rights on Windows and passwordless sudo on
-Linux. Pushing a `v*` tag builds, tests and publishes the installers.
+UI tests click through the installed app on virtual disks: `tests/ui_linux.py`,
+`tests/ui_windows.py` (both click real controls) and `tests/ui_mac.py` (the app
+drives itself through the same actions its buttons call). Virtual disks need
+administrator rights on Windows and passwordless sudo on Linux. CI runs all of
+them with networking blocked, and pushing a `v*` tag publishes the installers.
