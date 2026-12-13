@@ -52,7 +52,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        trace("quitting, stopping the engine")
         model.engine.shutdown()
+        trace("engine stopped")
+    }
+
+    private func trace(_ text: String) {
+        if ProcessInfo.processInfo.environment["PAYLOAD_UITEST"] != nil {
+            FileHandle.standardError.write(Data("selftest: \(text)\n".utf8))
+        }
     }
 
     private func makeMenu() -> NSMenu {

@@ -38,6 +38,8 @@ struct SelfTest {
         report["last_message"] = model.message
         let data = try? JSONSerialization.data(withJSONObject: report)
         try? data?.write(to: folder.appendingPathComponent("result.json"))
+        // macOS will not quit while a sheet is still closing.
+        _ = await wait({ window.attachedSheet == nil })
         log("finished: \(report)")
         NSApp.terminate(nil)
     }
