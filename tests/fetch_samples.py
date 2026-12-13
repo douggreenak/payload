@@ -6,6 +6,7 @@ Bunny clips from test-videos.co.uk. They are not part of this repository.
 
 import hashlib
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -28,8 +29,15 @@ for url, expected in SAMPLES.items():
     path = target / url.rsplit("/", 1)[1]
     if not path.exists():
         request = urllib.request.Request(url, headers={"User-Agent": "sample-fetcher"})
-        with urllib.request.urlopen(request, timeout=300) as response:
-            path.write_bytes(response.read())
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(request, timeout=300) as response:
+                    path.write_bytes(response.read())
+                break
+            except OSError:
+                if attempt == 4:
+                    raise
+                time.sleep(15)
     if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
         sys.exit(f"checksum mismatch: {path.name}")
     print("ready", path.name)
