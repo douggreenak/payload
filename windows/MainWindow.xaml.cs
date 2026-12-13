@@ -108,7 +108,7 @@ public sealed partial class MainWindow : Window
                 Height = 40,
             };
             AutomationProperties.SetAutomationId(button, "Device" + i);
-            button.Checked += (sender, _) =>
+            button.Checked += (sender, e) =>
             {
                 device = name;
                 foreach (var other in DeviceGrid.Children.OfType<ToggleButton>())
@@ -324,7 +324,7 @@ public sealed partial class MainWindow : Window
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
         };
-        dialog.PrimaryButtonClick += async (_, args) =>
+        dialog.PrimaryButtonClick += async (sender, args) =>
         {
             var deferral = args.GetDeferral();
             var devices = rows.Children.OfType<StackPanel>().Select(row => new Device(

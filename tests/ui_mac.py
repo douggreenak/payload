@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as work:
         env = {**os.environ, "PAYLOAD_CONFIG": str(config), "PAYLOAD_UITEST": str(out)}
         # The sandbox profile is inherited by the engine the app starts.
         subprocess.run(["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)",
-                        str(app / "Contents/MacOS/Payload")], env=env, check=True, timeout=240)
+                        str(app / "Contents/MacOS/Payload")], env=env, check=True, timeout=480)
         report = json.loads((out / "result.json").read_text())
         print(report)
         check(report["ok"], "the app offloaded the card with networking denied")

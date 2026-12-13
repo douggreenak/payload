@@ -11,16 +11,20 @@ struct SelfTest {
     func run() async {
         let device = ProcessInfo.processInfo.environment["PAYLOAD_UITEST_DEVICE"] ?? "DJI Mini 2"
         var report: [String: Any] = ["ok": false]
+        log("started")
         if await wait({ !model.devices.isEmpty && !model.source.isEmpty }) {
             report["source"] = model.source
+            log("card detected")
             model.device = device
             model.updatePreview()
             if await wait({ model.ready }) {
                 report["summary"] = model.summary
+                log("preview ready")
                 await snapshot("mac-ready.png")
                 model.offload()
                 if await wait({ !model.running && !model.message.isEmpty }) {
                     report["message"] = model.message
+                    log("copy finished")
                     report["ok"] = model.messageIsGood
                     await snapshot("mac-done.png")
                     model.editing = true
@@ -34,7 +38,12 @@ struct SelfTest {
         report["last_message"] = model.message
         let data = try? JSONSerialization.data(withJSONObject: report)
         try? data?.write(to: folder.appendingPathComponent("result.json"))
+        log("finished: \(report)")
         NSApp.terminate(nil)
+    }
+
+    private func log(_ text: String) {
+        FileHandle.standardError.write(Data("selftest \(Date()): \(text) | devices=\(model.devices.count) source=\(model.source) volumes=\(model.volumes.map(\.path))\n".utf8))
     }
 
     private func pause(_ seconds: Double) async {
