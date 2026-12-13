@@ -1,0 +1,160 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class Model: ObservableObject {
+    let engine = Engine()
+
+    @Published var version = ""
+    @Published var devices: [Device] = []
+    @Published var volumes: [Volume] = []
+    @Published var device = ""
+    @Published var source = ""
+    @Published var destination = ""
+    @Published var deleteAfter = true
+    @Published var summary = "Pick a device, a card and a folder on the external drive."
+    @Published var ready = false
+    @Published var running = false
+    @Published var progress = 0.0
+    @Published var status = ""
+    @Published var message = ""
+    @Published var messageIsGood = false
+    @Published var editing = false
+
+    private var sequence = 0
+    private var loaded = false
+
+    func start() {
+        do { try engine.launch() } catch {
+            say("Could not start the copy engine: \(error.localizedDescription)")
+            return
+        }
+        Task {
+            while true {
+                await refresh()
+                try? await Task.sleep(nanoseconds: running ? 300_000_000 : 2_000_000_000)
+            }
+        }
+    }
+
+    func say(_ text: String, good: Bool = false) {
+        message = text
+        messageIsGood = good
+    }
+
+    func refresh() async {
+        do {
+            let state = try await engine.send("state", as: EngineState.self)
+            version = state.version
+            if !loaded {
+                loaded = true
+                take(state.config)
+                destination = state.config.destination
+                deleteAfter = state.config.delete_after
+                updatePreview()
+            }
+            if state.volumes != volumes {
+                let replugged = state.volumes.map(\.path) != volumes.map(\.path)
+                volumes = state.volumes
+                if replugged {
+                    let cards = volumes.filter(\.card)
+                    if !running && cards.count == 1 { source = cards[0].path }
+                    updatePreview()
+                }
+            }
+            show(state.job)
+        } catch {
+            say(error.localizedDescription)
+        }
+    }
+
+    private func take(_ config: Config) {
+        devices = config.devices
+        if !devices.contains(where: { $0.name == device }) { device = "" }
+    }
+
+    private func show(_ job: Job) {
+        let was = running
+        running = job.state == "running"
+        if running {
+            summary = "Do not unplug the card or the drive."
+            status = "\(job.phase ?? "") \(job.file ?? "")"
+            progress = (job.done ?? 0) / max(job.total ?? 1, 1)
+            say("")
+        } else if was {
+            say(job.message ?? "", good: job.state == "done" && (job.result?.problems ?? []).isEmpty)
+            Task {
+                if let state = try? await engine.send("state", as: EngineState.self) { take(state.config) }
+                updatePreview()
+            }
+        }
+    }
+
+    func save(_ list: [Device]? = nil) async throws {
+        _ = try await engine.send("save", [
+            "destination": destination,
+            "delete_after": deleteAfter,
+            "devices": (list ?? devices).map { ["name": $0.name, "next": $0.next] },
+        ], as: Empty.self)
+        take(try await engine.send("state", as: EngineState.self).config)
+    }
+
+    func settingsChanged() {
+        guard loaded else { return }
+        Task {
+            do { try await save(); say("") } catch { say(error.localizedDescription) }
+            updatePreview()
+        }
+    }
+
+    func updatePreview() {
+        sequence += 1
+        let mine = sequence
+        ready = false
+        if running { return }
+        if device.isEmpty || source.isEmpty || destination.isEmpty {
+            summary = "Pick a device, a card and a folder on the external drive."
+            return
+        }
+        summary = "Reading the card…"
+        Task {
+            do {
+                let preview = try await engine.send("preview", ["source": source, "device": device], as: Preview.self)
+                if mine != sequence { return }
+                summary = preview.text
+                ready = preview.count > 0
+            } catch {
+                if mine == sequence { summary = error.localizedDescription }
+            }
+        }
+    }
+
+    func offload() {
+        guard ready else { return }
+        ready = false
+        Task {
+            do {
+                _ = try await engine.send("start", ["source": source, "device": device], as: Empty.self)
+                running = true  // so a very quick job still reports its result
+                await refresh()
+            } catch {
+                say(error.localizedDescription)
+                updatePreview()
+            }
+        }
+    }
+
+    func cancel() {
+        Task { _ = try? await engine.send("cancel", as: Empty.self) }
+    }
+
+    func chooseFolder(_ title: String) -> String? {
+        let panel = NSOpenPanel()
+        panel.message = title
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: "/Volumes")
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+}

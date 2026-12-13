@@ -1,0 +1,46 @@
+<Window
+    x:Class="Payload.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="Root" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <ScrollViewer>
+            <StackPanel Spacing="12" Padding="24" MaxWidth="640">
+                <Grid>
+                    <TextBlock Text="Payload" Style="{StaticResource TitleTextBlockStyle}" />
+                    <Button x:Name="DevicesButton" Content="Devices…" HorizontalAlignment="Right" Click="EditDevices" />
+                </Grid>
+
+                <TextBlock Text="Where did this card come from?" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                <Grid x:Name="DeviceGrid" ColumnSpacing="8" RowSpacing="8" />
+
+                <TextBlock Text="SD card" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+                <ComboBox x:Name="CardBox" Header="Detected" HorizontalAlignment="Stretch" SelectionChanged="CardPicked" />
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="CardPath" Text="Nothing chosen" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <Button x:Name="CardBrowse" Grid.Column="1" Content="Choose folder…" Click="BrowseCard" />
+                </Grid>
+
+                <TextBlock Text="External drive" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+                <ComboBox x:Name="DriveBox" Header="Detected" HorizontalAlignment="Stretch" SelectionChanged="DrivePicked" />
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="DrivePath" Text="Nothing chosen" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <Button x:Name="DriveBrowse" Grid.Column="1" Content="Choose folder…" Click="BrowseDrive" />
+                </Grid>
+                <ToggleSwitch x:Name="DeleteSwitch" Header="Delete from card after verifying" IsOn="True" Toggled="DeleteToggled" />
+
+                <TextBlock x:Name="Summary" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,8,0,0" />
+                <Button x:Name="OffloadButton" Content="Offload" HorizontalAlignment="Stretch" Height="44"
+                        Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="Offload" />
+                <StackPanel x:Name="JobPanel" Spacing="8" Visibility="Collapsed">
+                    <TextBlock x:Name="Status" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <ProgressBar x:Name="Progress" Maximum="1" />
+                    <Button x:Name="CancelButton" Content="Cancel" HorizontalAlignment="Center" Click="CancelCopy" />
+                </StackPanel>
+                <TextBlock x:Name="Message" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" IsTextSelectionEnabled="True" />
+                <TextBlock x:Name="Version" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.6" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Window>

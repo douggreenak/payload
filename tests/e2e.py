@@ -1,7 +1,7 @@
-"""End-to-end test: card -> running app -> external drive, on real (virtual) volumes.
+"""End-to-end test: card -> engine -> external drive, on real (virtual) volumes.
 
-    python tests/e2e.py                          # test the source tree
-    python tests/e2e.py --app /path/to/Payload   # test an installed app
+    python tests/e2e.py                             # test the source tree
+    python tests/e2e.py --engine /path/to/engine    # test an installed engine
     python tests/e2e.py --samples DIR            # use real camera files
 """
 
@@ -15,14 +15,11 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from volumes import Volume
 
 ROOT = Path(__file__).resolve().parent.parent
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def check(ok, message):
@@ -40,25 +37,27 @@ def sha(path):
 
 
 class Client:
-    def __init__(self, url):
-        self.base, self.token = url.split("/#")
+    """Talks to the engine exactly as the Mac and Windows apps do."""
 
-    def __call__(self, route, **body):
-        request = urllib.request.Request(f"{self.base}/api/{route}", json.dumps(body).encode(),
-                                         {"X-Token": self.token})
-        try:
-            with OPENER.open(request, timeout=60) as response:
-                return json.load(response)
-        except urllib.error.HTTPError as e:
-            with e:
-                return json.load(e)
+    def __init__(self, process):
+        self.process, self.count = process, 0
+
+    def __call__(self, command_, **body):
+        self.count += 1
+        line = json.dumps({"id": self.count, "cmd": command_, **body}) + "\n"
+        self.process.stdin.write(line.encode())
+        self.process.stdin.flush()
+        reply = json.loads(self.process.stdout.readline())
+        check_id = reply.pop("id")
+        assert check_id == self.count, "replies out of order"
+        return reply["ok"] if "ok" in reply else reply
 
     def offload(self, source, device):
         check("error" not in self("start", source=str(source), device=device), "copy started")
         for _ in range(3000):
             job = self("state")["job"]
             if job["state"] != "running":
-                check(job["state"] == "done", f"copy finished ({job.get('message', 'done')})")
+                check(job["state"] == "done", f"copy finished ({job['state']})")
                 return job["result"]
             time.sleep(0.1)
         raise AssertionError("copy never finished")
@@ -91,11 +90,11 @@ def fill(card, layout, pool):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--app", help="installed Payload executable")
+    parser.add_argument("--engine", help="installed payload-engine executable")
     parser.add_argument("--samples", help="folder of real media files")
     args = parser.parse_args()
     pool = sample_pool(args.samples)
-    command = [args.app] if args.app else [sys.executable, "-m", "payload"]
+    command = [args.engine] if args.engine else [sys.executable, "-m", "payload.engine"]
 
     with tempfile.TemporaryDirectory() as work:
         volumes, app = [], None
@@ -105,14 +104,9 @@ def main():
                 volumes.append(Volume(label, size, work))
             card, drive = volumes
 
-            app = subprocess.Popen([*command, "--no-browser"], env=env,
-                                   cwd=None if args.app else ROOT)
-            instance = Path(work) / ".payload-instance.json"
-            for _ in range(300):
-                if instance.exists() and instance.stat().st_size:
-                    break
-                time.sleep(0.1)
-            api = Client(json.loads(instance.read_text())["url"])
+            app = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   cwd=None if args.engine else ROOT)
+            api = Client(app)
             state = api("state")
             print("Payload", state["version"])
             found = {Path(v["path"]): v for v in state["volumes"]}
@@ -155,9 +149,9 @@ def main():
 
             swapped = api("preview", source=str(drive.path), device="Canon")
             check("error" in swapped, "choosing the footage drive as the card is refused")
-            check("error" not in api("quit"), "quit accepted")
+            app.stdin.close()
             app.wait(timeout=30)
-            check(app.returncode == 0 and not instance.exists(), "app exited cleanly")
+            check(app.returncode == 0, "engine exited when the app closed the pipe")
             print("END-TO-END PASSED", "with real sample files" if pool else "")
         finally:
             if app and app.poll() is None:

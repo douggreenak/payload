@@ -2,16 +2,14 @@ import hashlib
 import json
 import os
 import stat
-import time
+import subprocess
+import sys
 import tempfile
-import threading
 import unittest
-import urllib.error
-import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from payload import core, server
+from payload import core, engine
 
 
 class Base(unittest.TestCase):
@@ -165,78 +163,62 @@ class SafetyTests(Base):
             core.clean_name("../..")
 
 
-class ServerTests(Base):
-    def setUp(self):
-        super().setUp()
-        self.app = server.App()
-        self.httpd = server.make_server(self.app)
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-        self.addCleanup(self.httpd.server_close)
-        self.addCleanup(self.httpd.shutdown)
-        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/api/"
+class EngineTests(Base):
+    def talk(self, *requests):
+        """Send requests to a real engine process and return its replies."""
+        lines = "".join(json.dumps({"id": i, **r}) + "\n" for i, r in enumerate(requests))
+        done = subprocess.run([sys.executable, "-m", "payload.engine"], input=lines.encode(),
+                              capture_output=True, check=True, timeout=60,
+                              cwd=Path(__file__).parent.parent)
+        return [json.loads(line) for line in done.stdout.splitlines()]
 
-    def post(self, path, body=None, token=None):
-        request = urllib.request.Request(
-            self.url + path, json.dumps(body or {}).encode(),
-            {"X-Token": self.app.token if token is None else token})
-        with urllib.request.urlopen(request) as response:
-            return json.load(response)
+    def test_protocol(self):
+        save = {"cmd": "save", "destination": str(self.drive), "delete_after": True,
+                "devices": [{"name": "Caméra 📷", "next": 13}]}
+        replies = self.talk(save, {"cmd": "state"}, {"cmd": "nope"}, {"cmd": "close"})
+        self.assertEqual(replies[0], {"id": 0, "ok": {}})
+        self.assertEqual(replies[1]["ok"]["config"]["devices"][0]["name"], "Caméra 📷")
+        self.assertIn("Unknown command", replies[2]["error"])
+        self.assertIn("Unknown command", replies[3]["error"])  # only listed commands
 
-    def test_starts_without_name_lookups(self):
-        with mock.patch("socket.getfqdn", side_effect=AssertionError("looked up a name")):
-            server.make_server(server.App()).server_close()
-
-    def test_needs_token(self):
-        with self.assertRaises(urllib.error.HTTPError) as caught:
-            self.post("state", token="guess")
-        self.assertEqual(caught.exception.code, 403)
-        caught.exception.close()
-
-    def test_offload_through_api(self):
+    def test_offload(self):
         self.put("DCIM/a.mp4")
-        self.post("save", {"destination": str(self.drive), "delete_after": True,
-                           "devices": [{"name": "Canon", "next": 13}]})
-        request = {"source": str(self.card), "device": "Canon"}
-        self.assertEqual(self.post("preview", request)["folder"], "Canon 13")
-        self.post("start", request)
-        self.app.worker.join()
-        self.assertEqual(self.post("state")["job"]["state"], "done")
+        app = engine.Engine()
+        app.save(str(self.drive), True, [{"name": "Canon", "next": 13}])
+        self.assertIn("Canon 13", app.preview(str(self.card), "Canon")["text"])
+        app.start(str(self.card), "Canon")
+        app.worker.join()
+        self.assertEqual(app.state()["job"]["state"], "done")
+        self.assertIn("copied and verified", app.job["message"])
         self.assertEqual(core.load_config()["devices"][0]["next"], 14)
 
-    def test_closing_the_page_quits_unless_it_comes_back(self):
-        self.post("closed")
-        later = time.monotonic() + server.CLOSE_AFTER + 1
-        self.assertTrue(self.app.should_exit(later))
-        self.post("state")  # reloaded
-        self.assertFalse(self.app.should_exit(time.monotonic() + server.CLOSE_AFTER + 1))
-        self.assertTrue(self.app.should_exit(time.monotonic() + server.IDLE_AFTER + 1))
+    def test_closing_mid_copy_deletes_nothing(self):
+        video = self.put("DCIM/a.mp4")
+        app = engine.Engine()
+        app.save(str(self.drive), True, [{"name": "Canon"}])
+        real_copy = core._copy
 
-    def test_never_exits_or_quits_during_a_copy(self):
-        with mock.patch.object(self.app, "busy", return_value=True):
-            self.assertFalse(self.app.should_exit(time.monotonic() + 10 ** 6))
-            with self.assertRaises(urllib.error.HTTPError) as caught:
-                self.post("quit")
-            caught.exception.close()
-
-    def test_finds_a_running_instance(self):
-        self.assertIsNone(server.running_instance())
-        url = f"http://127.0.0.1:{self.httpd.server_address[1]}/#{self.app.token}"
-        server.instance_path().write_text(json.dumps({"url": url}))
-        self.assertEqual(server.running_instance(), url)
-        server.instance_path().write_text(json.dumps({"url": "http://127.0.0.1:1/#x"}))
-        self.assertIsNone(server.running_instance())
-
-    def test_serves_page_and_icon(self):
-        base = self.url[:-len("/api/")]
-        for path, start in (("/", b"<!DOCTYPE"), ("/icon.png", b"\x89PNG")):
-            with urllib.request.urlopen(base + path) as response:
-                self.assertTrue(response.read().startswith(start))
+        def slow_copy(src, dst, tick):
+            app.cancel_requested.wait(30)
+            return real_copy(src, dst, tick)
+        with mock.patch.object(core, "_copy", slow_copy):
+            app.start(str(self.card), "Canon")
+            app.close()
+        self.assertEqual(app.job["state"], "error")
+        self.assertTrue(video.exists())
 
     def test_rejects_duplicate_devices(self):
-        with self.assertRaises(urllib.error.HTTPError) as caught:
-            self.post("save", {"destination": "", "delete_after": True,
-                               "devices": [{"name": "A"}, {"name": "a"}]})
-        caught.exception.close()
+        with self.assertRaises(core.PayloadError):
+            engine.Engine().save("", True, [{"name": "A"}, {"name": "a"}])
+
+    def test_opens_no_network_sockets(self):
+        with mock.patch("socket.socket", side_effect=AssertionError("used the network")):
+            app = engine.Engine()
+            app.save(str(self.drive), True, [{"name": "Canon"}])
+            self.put("DCIM/a.mp4")
+            app.start(str(self.card), "Canon")
+            app.worker.join()
+        self.assertEqual(app.job["state"], "done")
 
 
 if __name__ == "__main__":

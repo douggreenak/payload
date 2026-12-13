@@ -1,0 +1,84 @@
+// Talks to the bundled payload-engine over pipes: one JSON object per line.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Payload;
+
+public record Device(string name, int next);
+public record Config(string destination, bool delete_after, List<Device> devices);
+public record Volume(string path, string label, bool card);
+public record JobResult(List<string> problems);
+public record Job(string state, string? phase, double? done, double? total, string? file,
+                  string? message, JobResult? result);
+public record EngineState(string version, Config config, List<Volume> volumes, Job job);
+public record Preview(string text, int count);
+
+public sealed class EngineException : Exception
+{
+    public EngineException(string message) : base(message) { }
+}
+
+public sealed class Engine
+{
+    private readonly Process process;
+    private readonly SemaphoreSlim turn = new(1, 1);
+    private int count;
+
+    public Engine()
+    {
+        var path = Environment.GetEnvironmentVariable("PAYLOAD_ENGINE")
+            ?? Path.Combine(AppContext.BaseDirectory, "engine", "payload-engine.exe");
+        process = Process.Start(new ProcessStartInfo(path)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = new UTF8Encoding(false),
+        })!;
+    }
+
+    public async Task<JsonElement> Send(string command, Dictionary<string, object>? arguments = null)
+    {
+        await turn.WaitAsync();
+        try
+        {
+            var request = arguments ?? new Dictionary<string, object>();
+            request["id"] = ++count;
+            request["cmd"] = command;
+            await process.StandardInput.WriteAsync(JsonSerializer.Serialize(request) + "\n");
+            await process.StandardInput.FlushAsync();
+            var line = await process.StandardOutput.ReadLineAsync()
+                ?? throw new EngineException("The copy engine stopped. Reopen Payload.");
+            var reply = JsonDocument.Parse(line).RootElement;
+            if (reply.TryGetProperty("error", out var error))
+                throw new EngineException(error.GetString() ?? "Unknown engine error");
+            return reply.GetProperty("ok").Clone();
+        }
+        catch (IOException)
+        {
+            throw new EngineException("The copy engine stopped. Reopen Payload.");
+        }
+        finally
+        {
+            turn.Release();
+        }
+    }
+
+    public async Task<T> Send<T>(string command, Dictionary<string, object>? arguments = null) =>
+        (await Send(command, arguments)).Deserialize<T>()!;
+
+    /// Closing the pipe stops any copy safely; wait for the engine to finish.
+    public void Shutdown()
+    {
+        try { process.StandardInput.Close(); } catch (IOException) { }
+        process.WaitForExit();
+    }
+}

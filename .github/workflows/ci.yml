@@ -14,8 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-15-intel, macos-latest]
-        python: ["3.9", "3.13"]
+        os: [ubuntu-24.04, windows-latest, macos-15-intel, macos-latest]
+        python: ["3.10", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -24,12 +24,68 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -t . -v
 
-  installer:
+  linux:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 packaging/build.py
+      - run: python3 tests/fetch_samples.py samples
+      - name: Install
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ./dist/*.deb xvfb xauth dbus-x11 dosfstools
+      - name: Engine end to end, network off
+        run: sudo unshare -n sudo -u "$USER" python3 tests/e2e.py --engine /usr/lib/payload/payload-engine --samples samples
+      - name: App click-through, network off
+        run: sudo unshare -n sudo -u "$USER" xvfb-run -a dbus-run-session -- python3 tests/ui_linux.py samples
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux
+          path: dist/*.deb
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - run: pip install pyinstaller==6.*
+      - name: Install Inno Setup
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y }
+      - run: python packaging/build.py
+      - run: python tests/fetch_samples.py samples
+      - name: Install
+        run: Start-Process (Get-ChildItem dist\*-setup.exe).FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/ALLUSERS' -Wait
+      - name: Engine end to end
+        run: python tests/e2e.py --engine "$env:ProgramFiles\Payload\engine\payload-engine.exe" --samples samples
+      - name: App click-through, network blocked
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction SilentlyContinue
+          python tests/ui_windows.py "$env:ProgramFiles\Payload" screenshots samples
+        timeout-minutes: 10
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-windows
+          path: screenshots/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-windows
+          path: dist/*-setup.exe
+
+  macos:
     needs: test
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-15-intel, macos-latest]
+        os: [macos-15-intel, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -37,51 +93,47 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install pyinstaller==6.*
-      - name: Install Inno Setup
-        if: runner.os == 'Windows'
-        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y }
       - run: python packaging/build.py
-      - name: Fetch sample footage
-        run: python tests/fetch_samples.py samples
-      - name: Install on Linux and test
-        if: runner.os == 'Linux'
+      - run: python tests/fetch_samples.py samples
+      - name: Install
         run: |
-          sudo dpkg -i dist/*.deb
-          python tests/e2e.py --app /opt/payload/Payload --samples samples
-      - name: Install on Windows and test
-        if: runner.os == 'Windows'
-        run: |
-          $setup = (Get-ChildItem dist\*-setup.exe).FullName
-          Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/ALLUSERS' -Wait
-          python tests/e2e.py --app "$env:ProgramFiles\Payload\Payload.exe" --samples samples
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Install on macOS and test
-        if: runner.os == 'macOS'
-        run: |
-          hdiutil attach dist/*.dmg
+          hdiutil attach -nobrowse dist/*.dmg
           ditto /Volumes/Payload/Payload.app /Applications/Payload.app
           hdiutil detach /Volumes/Payload
-          python tests/e2e.py --app /Applications/Payload.app/Contents/MacOS/Payload --samples samples
+          codesign --verify --deep /Applications/Payload.app
+      - name: Engine end to end, network denied
+        run: |
+          printf '#!/bin/sh\nexec sandbox-exec -p "(version 1)(allow default)(deny network*)" /Applications/Payload.app/Contents/Resources/engine/payload-engine "$@"\n' > offline-engine
+          chmod +x offline-engine
+          python tests/e2e.py --engine "$PWD/offline-engine" --samples samples
+      - name: App offload, network denied
+        run: python tests/ui_mac.py /Applications/Payload.app screenshots samples
+        timeout-minutes: 10
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.os }}
+          path: screenshots/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.os }}
-          path: |
-            dist/*-setup.exe
-            dist/*.dmg
-            dist/*.deb
+          path: dist/*.dmg
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: installer
+    needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: installer-*
           merge-multiple: true
       - run: cd dist && sha256sum * > SHA256SUMS.txt
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Payload $GITHUB_REF_NAME" --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "Payload $GITHUB_REF_NAME" --notes-file packaging/release-notes.md
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,115 @@
+// Talks to the bundled payload-engine over pipes: one JSON object per line.
+import Foundation
+
+struct Device: Codable, Equatable {
+    var name: String
+    var next: Int
+}
+
+struct Config: Codable {
+    var destination: String
+    var delete_after: Bool
+    var devices: [Device]
+}
+
+struct Volume: Codable, Equatable {
+    var path: String
+    var label: String
+    var card: Bool
+}
+
+struct Job: Codable {
+    var state: String
+    var phase: String?
+    var done: Double?
+    var total: Double?
+    var file: String?
+    var message: String?
+    var result: JobResult?
+}
+
+struct JobResult: Codable {
+    var problems: [String]
+}
+
+struct EngineState: Codable {
+    var version: String
+    var config: Config
+    var volumes: [Volume]
+    var job: Job
+}
+
+struct Preview: Codable {
+    var text: String
+    var count: Int
+}
+
+struct Empty: Codable {}
+
+struct EngineError: LocalizedError {
+    var message: String
+    var errorDescription: String? { message }
+}
+
+private struct Reply<T: Decodable>: Decodable {
+    var ok: T?
+    var error: String?
+}
+
+final class Engine: @unchecked Sendable {  // all I/O stays on `queue`
+    private let process = Process()
+    private let input = Pipe()
+    private let output = Pipe()
+    private let queue = DispatchQueue(label: "payload.engine")
+    private var buffer = Data()
+    private var count = 0
+
+    func launch() throws {
+        let override = ProcessInfo.processInfo.environment["PAYLOAD_ENGINE"]
+        process.executableURL = override.map { URL(fileURLWithPath: $0) }
+            ?? Bundle.main.resourceURL!.appendingPathComponent("engine/payload-engine")
+        process.standardInput = input
+        process.standardOutput = output
+        try process.run()
+    }
+
+    /// Closing the pipe stops any copy safely; wait for the engine to finish.
+    func shutdown() {
+        try? input.fileHandleForWriting.close()
+        if process.isRunning { process.waitUntilExit() }
+    }
+
+    func send<T: Decodable>(_ command: String, _ arguments: [String: Any] = [:],
+                            as type: T.Type) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                continuation.resume(with: Result { try self.exchange(command, arguments) })
+            }
+        }
+    }
+
+    private func exchange<T: Decodable>(_ command: String, _ arguments: [String: Any]) throws -> T {
+        guard process.isRunning else {
+            throw EngineError(message: "The copy engine stopped. Reopen Payload.")
+        }
+        count += 1
+        var request = arguments
+        request["id"] = count
+        request["cmd"] = command
+        var line = try JSONSerialization.data(withJSONObject: request)
+        line.append(0x0A)
+        try input.fileHandleForWriting.write(contentsOf: line)
+        while true {
+            if let end = buffer.firstIndex(of: 0x0A) {
+                let data = buffer.subdata(in: buffer.startIndex..<end)
+                buffer.removeSubrange(buffer.startIndex...end)
+                let reply = try JSONDecoder().decode(Reply<T>.self, from: data)
+                if let ok = reply.ok { return ok }
+                throw EngineError(message: reply.error ?? "Unknown engine error")
+            }
+            let chunk = output.fileHandleForReading.availableData
+            if chunk.isEmpty { throw EngineError(message: "The copy engine stopped. Reopen Payload.") }
+            buffer.append(chunk)
+        }
+    }
+}

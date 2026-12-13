@@ -4,3 +4,6 @@ dist/
 samples/
 *.pyc
 .DS_Store
+bin/
+obj/
+venv/
