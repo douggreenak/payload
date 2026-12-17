@@ -27,68 +27,68 @@ def in_background(work, done):
 
 
 class Picker:
-    """A drop-down of detected volumes plus a button to choose any folder."""
+    """A drop-down of detected volumes. A folder chosen in Settings joins the list."""
 
-    def __init__(self, window, title, on_chosen):
-        self.window, self.on_chosen = window, on_chosen
-        self.path, self.paths, self.filling = "", [""], False
-        self.group = Adw.PreferencesGroup(title=title)
-        self.combo = Adw.ComboRow(title="Detected")
+    def __init__(self, title, on_chosen):
+        self.on_chosen = on_chosen
+        self.path, self.volumes, self.paths, self.empty, self.filling = "", [], [""], "", False
+        self.combo = Adw.ComboRow(title=title)
         self.combo.connect("notify::selected", self._selected)
-        self.chosen = Adw.ActionRow(title="Location", subtitle="Nothing chosen")
-        self.chosen.set_subtitle_selectable(True)
-        self.button = Gtk.Button(label="Choose folder…", valign=Gtk.Align.CENTER)
-        self.button.connect("clicked", self._browse)
-        self.chosen.add_suffix(self.button)
-        self.group.add(self.combo)
-        self.group.add(self.chosen)
 
     def fill(self, volumes, empty):
-        self.filling = True
-        self.paths = [""] + [v["path"] for v in volumes]
-        labels = ["Choose a drive…" if volumes else empty] + [v["label"] for v in volumes]
-        self.combo.set_model(Gtk.StringList.new(labels))
-        self.combo.set_selected(self.paths.index(self.path) if self.path in self.paths else 0)
-        self.filling = False
+        self.volumes, self.empty = volumes, empty
+        self._rebuild()
 
     def show(self, path):
         self.path = path
-        self.chosen.set_subtitle(GLib.markup_escape_text(path) if path else "Nothing chosen")
-        self.filling = True
-        self.combo.set_selected(self.paths.index(path) if path in self.paths else 0)
-        self.filling = False
+        self._rebuild()
 
     def choose(self, path):
         self.show(path)
         self.on_chosen()
+
+    def _rebuild(self):
+        self.filling = True
+        known = [v["path"] for v in self.volumes]
+        labels = ["Choose one…" if self.volumes else self.empty] + [v["label"] for v in self.volumes]
+        self.paths = [""] + known
+        if self.path and self.path not in known:
+            self.paths.append(self.path)
+            labels.append(self.path)
+        self.combo.set_model(Gtk.StringList.new(labels))
+        self.combo.set_selected(self.paths.index(self.path) if self.path in self.paths else 0)
+        self.filling = False
 
     def _selected(self, *_):
         index = self.combo.get_selected()
         if not self.filling and 0 < index < len(self.paths):
             self.choose(self.paths[index])
 
-    def _browse(self, _):
-        def picked(dialog, result):
-            try:
-                folder = dialog.select_folder_finish(result)
-            except GLib.Error:
-                return  # closed without choosing
-            if folder.get_path():
-                self.choose(folder.get_path())
-        Gtk.FileDialog(title=self.group.get_title()).select_folder(self.window, None, picked)
+
+def choose_folder(window, title, done):
+    """Ask for any folder, then call done(path)."""
+    def picked(dialog, result):
+        try:
+            folder = dialog.select_folder_finish(result)
+        except GLib.Error:
+            return  # closed without choosing
+        if folder.get_path():
+            done(folder.get_path())
+    Gtk.FileDialog(title=title).select_folder(window, None, picked)
 
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Payload", default_width=620, default_height=860)
+        super().__init__(application=app, title="Payload", default_width=620, default_height=640)
         self.engine = Engine()
         self.device = None
         self.config = None
         self.volumes = []
         self.running = False
+        self.delete_after = True
+        self.folder_name = ""  # a name typed in Settings, for the next offload only
         self.ready = False
         self.sequence = 0
-        self.typing = 0
         self._build()
         self.connect("close-request", self._on_close)
         self.load()
@@ -98,8 +98,8 @@ class Window(Adw.ApplicationWindow):
 
     def _build(self):
         header = Adw.HeaderBar()
-        edit = Gtk.Button(label="Devices…")
-        edit.connect("clicked", lambda _: self.edit_devices())
+        edit = Gtk.Button(label="Settings")
+        edit.connect("clicked", lambda _: self.open_settings())
         header.pack_end(edit)
         self.edit_button = edit
 
@@ -113,21 +113,12 @@ class Window(Adw.ApplicationWindow):
         devices.add(self.device_box)
         page.append(devices)
 
-        self.card = Picker(self, "SD card", self.refresh_preview)
-        self.drive = Picker(self, "External drive", self.settings_changed)
-        self.delete = Adw.SwitchRow(title="Delete from card after verifying",
-                                    subtitle="Only once every copy has been checked")
-        self.delete.connect("notify::active", lambda *_: self.settings_changed())
-        self.drive.group.add(self.delete)
-        page.append(self.card.group)
-        page.append(self.drive.group)
-
-        naming = Adw.PreferencesGroup(title="New folder")
-        self.folder = Adw.EntryRow(title="Folder name (leave blank for automatic)")
-        self.folder.connect("changed", self._folder_typed)
-        naming.add(self.folder)
-        self.naming = naming
-        page.append(naming)
+        self.card = Picker("SD card", self.refresh_preview)
+        self.drive = Picker("External drive", self.settings_changed)
+        self.places = Adw.PreferencesGroup()
+        self.places.add(self.card.combo)
+        self.places.add(self.drive.combo)
+        page.append(self.places)
 
         self.summary = self._label()
         self.summary.set_selectable(True)
@@ -186,22 +177,8 @@ class Window(Adw.ApplicationWindow):
     def _device_toggled(self, button, name):
         if button.get_active():
             self.device = name
-            self.folder.set_text("")
+            self.folder_name = ""
             self.refresh_preview()
-
-    def _folder_typed(self, _):
-        """Wait for a pause in typing before reading the card again."""
-        if self.typing:
-            GLib.source_remove(self.typing)
-        self.sequence += 1
-        self.ready = False
-        self.go.set_sensitive(False)
-
-        def settled():
-            self.typing = 0
-            self.refresh_preview()
-            return False
-        self.typing = GLib.timeout_add(400, settled)
 
     # ---------------------------------------------------------------- state
 
@@ -212,7 +189,7 @@ class Window(Adw.ApplicationWindow):
             self.say(str(e), "error")
             self.config = dict(core.DEFAULT_CONFIG)
         self.loading = True
-        self.delete.set_active(self.config["delete_after"])
+        self.delete_after = self.config["delete_after"]
         self.drive.show(self.config["destination"])
         self.loading = False
         self.draw_devices()
@@ -238,7 +215,7 @@ class Window(Adw.ApplicationWindow):
                 cards = [v["path"] for v in volumes if v["card"]]
                 if not self.running and len(cards) == 1:
                     self.card.show(cards[0])
-                    self.folder.set_text("")
+                    self.folder_name = ""
                 self.refresh_preview()
         self.show_job(state["job"])
 
@@ -246,8 +223,7 @@ class Window(Adw.ApplicationWindow):
         was, self.running = self.running, job["state"] == "running"
         self.job_box.set_visible(self.running)
         self.go.set_visible(not self.running)
-        for widget in (self.device_box, self.card.group, self.drive.group, self.naming,
-                       self.edit_button):
+        for widget in (self.device_box, self.places, self.edit_button):
             widget.set_sensitive(not self.running)
         if self.running:
             self.summary.set_text("Do not unplug the card or the drive.")
@@ -260,14 +236,14 @@ class Window(Adw.ApplicationWindow):
             self.say(job["message"], "success" if good else "error")
             self.config = core.load_config()
             if job["state"] == "done":
-                self.folder.set_text("")
+                self.folder_name = ""
             self.refresh_preview()
 
     def settings_changed(self):
         if getattr(self, "loading", False) or self.config is None:
             return
         try:
-            self.engine.save(self.drive.path, self.delete.get_active(), self.config["devices"])
+            self.engine.save(self.drive.path, self.delete_after, self.config["devices"])
             self.config = core.load_config()
             self.say("")
         except (core.PayloadError, OSError) as e:
@@ -282,10 +258,10 @@ class Window(Adw.ApplicationWindow):
         if self.running:
             return
         if not (self.config and self.device and self.card.path and self.config["destination"]):
-            self.summary.set_text("Pick a device, a card and a folder on the external drive.")
+            self.summary.set_text("Choose the device, the card and the drive.")
             return
         self.summary.set_text("Reading the card…")
-        source, device, folder = self.card.path, self.device, self.folder.get_text()
+        source, device, folder = self.card.path, self.device, self.folder_name
 
         def show(info, error):
             if mine != self.sequence:
@@ -300,7 +276,7 @@ class Window(Adw.ApplicationWindow):
             return
         self.go.set_sensitive(False)
         try:
-            self.engine.start(self.card.path, self.device, self.folder.get_text())
+            self.engine.start(self.card.path, self.device, self.folder_name)
         except core.PayloadError as e:
             self.say(str(e), "error")
             return
@@ -309,11 +285,46 @@ class Window(Adw.ApplicationWindow):
 
     # ---------------------------------------------------------------- devices
 
-    def edit_devices(self):
-        dialog = Adw.PreferencesDialog(title="Devices and folder names", content_height=640,
-                                       content_width=620)
+    def open_settings(self):
+        dialog = Adw.PreferencesDialog(title="Settings", content_height=680, content_width=620)
         page = Adw.PreferencesPage()
+        chosen = {"card": self.card.path, "drive": self.drive.path}
+
+        places = Adw.PreferencesGroup(
+            title="Locations",
+            description="Cards and drives are found automatically. Pick a folder here to use "
+                        "somewhere else.")
+        for key, title in (("card", "SD card folder"), ("drive", "External drive folder")):
+            row = Adw.ActionRow(title=title, subtitle=GLib.markup_escape_text(chosen[key] or "Not chosen"))
+            row.set_subtitle_selectable(True)
+            button = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+
+            def browse(_, key=key, row=row, title=title):
+                def done(path):
+                    chosen[key] = path
+                    row.set_subtitle(GLib.markup_escape_text(path))
+                choose_folder(self, title, done)
+            button.connect("clicked", browse)
+            row.add_suffix(button)
+            places.add(row)
+        page.add(places)
+
+        safety = Adw.PreferencesGroup(title="After copying")
+        delete = Adw.SwitchRow(title="Delete from card after verifying",
+                               subtitle="Only once every copy has been checked",
+                               active=self.delete_after)
+        safety.add(delete)
+        page.add(safety)
+
+        once = Adw.PreferencesGroup(
+            title="Next offload",
+            description="Name the folder yourself, just this once. Leave blank for automatic.")
+        name_once = Adw.EntryRow(title="Folder name", text=self.folder_name)
+        once.add(name_once)
+        page.add(once)
+
         group = Adw.PreferencesGroup(
+            title="Devices and folder names",
             description="Leave the pattern blank to follow how the drive is already organised. "
                         "Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; "
                         "use / for folders inside folders.\n\n"
@@ -366,11 +377,15 @@ class Window(Adw.ApplicationWindow):
                         "keep_folders": keep.get_active()}
                        for name, number, pattern, skip, keep in rows]
             try:
-                self.engine.save(self.drive.path, self.delete.get_active(), devices)
+                self.engine.save(chosen["drive"], delete.get_active(), devices)
             except (core.PayloadError, OSError) as problem:
                 error.set_text(str(problem))
                 return
             self.config = core.load_config()
+            self.delete_after = delete.get_active()
+            self.folder_name = name_once.get_text().strip()
+            self.drive.show(chosen["drive"])
+            self.card.show(chosen["card"])
             self.draw_devices()
             self.refresh_preview()
             dialog.close()

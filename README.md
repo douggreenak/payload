@@ -19,11 +19,11 @@ app on each system, fully offline.
 |---|---|---|
 | ![macOS, offload finished](docs/screenshots/macos-done.png) | ![Windows, offload finished](docs/screenshots/windows-done.png) | ![Linux, offload finished](docs/screenshots/linux-done.png) |
 
-### Devices and folder names
+### Settings
 
 | macOS | Windows | Linux |
 |---|---|---|
-| ![macOS device editor](docs/screenshots/macos-devices.png) | ![Windows device editor](docs/screenshots/windows-devices.png) | ![Linux device editor](docs/screenshots/linux-devices.png) |
+| ![macOS settings](docs/screenshots/macos-settings.png) | ![Windows settings](docs/screenshots/windows-settings.png) | ![Linux settings](docs/screenshots/linux-settings.png) |
 
 ### During a copy (Linux)
 
@@ -55,9 +55,15 @@ asks whether Payload may access removable volumes, choose **Allow**.
 
 1. Click the device the card came from.
 2. Insert the card. If it is the only card detected, it is selected for you.
-3. Choose the folder on the external drive (remembered next time).
+3. Check the card and the external drive. They are found automatically; use **Settings** for any other folder (remembered next time).
 4. Check the summary: it shows the full path being copied **from** and **to**.
 5. Click **Offload**. When it says Done, eject the card.
+
+## Settings
+
+The main window only asks which device the card came from. Everything else lives
+under **Settings**: other card or drive folders, whether to delete after verifying,
+and the folder names below.
 
 ## Folder names
 
@@ -77,9 +83,9 @@ starts as `<name> 1`. The summary says which folder it copied the style from.
 
 You can always override it:
 
-- **New folder name**: type any name (or `Trips/Alaska day 1`) for this one copy.
+- **Next offload** (under **Settings**): type any name (or `Trips/Alaska day 1`) for this one copy.
   An existing folder is never written into.
-- **Folder pattern** (under **Devices…**): a fixed rule per device, built from
+- **Folder pattern** (under **Settings**): a fixed rule per device, built from
   `{device}`, `{n}`, `{n:03}`, `{date}`, `{year}`, `{month}`, `{day}` and `/`.
   For example `{year}/{device} {n:03}`. This is also how to keep using a folder
   name that differs from the device, such as `DJI Drone {n}`.

@@ -23,8 +23,9 @@ public sealed partial class MainWindow : Window
     private List<Volume> drives = new();
     private string device = "", source = "";
     private bool loading = true, filling, running, ready, closing;
-    private int sequence, typing;
-    private string folder = "";
+    private int sequence;
+    private string folder = ""; // typed in Settings, for the next offload only
+    private readonly List<string> cardPaths = new(), drivePaths = new();
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -38,7 +39,7 @@ public sealed partial class MainWindow : Window
         double scale = GetDpiForWindow(Handle) / 96.0;
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         AppWindow.Resize(new Windows.Graphics.SizeInt32(
-            (int)Math.Min(640 * scale, area.Width), (int)Math.Min(960 * scale, area.Height)));
+            (int)Math.Min(640 * scale, area.Width), (int)Math.Min(720 * scale, area.Height)));
         AppWindow.Move(new Windows.Graphics.PointInt32(area.X + 40, area.Y));
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "icon.ico"));
         AppWindow.Closing += OnClosing;
@@ -61,8 +62,6 @@ public sealed partial class MainWindow : Window
         if (loading)
         {
             config = state.config;
-            DeleteSwitch.IsOn = config.delete_after;
-            DrivePath.Text = config.destination == "" ? "Nothing chosen" : config.destination;
             DrawDevices();
             loading = false;
             _ = UpdatePreview();
@@ -78,20 +77,33 @@ public sealed partial class MainWindow : Window
                 SetSource(cards[0].path);
                 ClearFolder();
             }
-            Fill(CardBox, volumes, source, "No card detected yet");
-            Fill(DriveBox, drives, config.destination, "No drive detected");
+            FillBoxes();
             if (replugged) _ = UpdatePreview();
         }
         ShowJob(state.job);
     }
 
-    private void Fill(ComboBox box, List<Volume> list, string selected, string empty)
+    private void Fill(ComboBox box, List<string> paths, List<Volume> list, string selected, string empty)
     {
         filling = true;
-        box.ItemsSource = list.Select(v => v.label).ToList();
-        box.PlaceholderText = list.Count > 0 ? "Choose a drive…" : empty;
-        box.SelectedIndex = list.FindIndex(v => v.path == selected);
+        var labels = list.Select(v => v.label).ToList();
+        paths.Clear();
+        paths.AddRange(list.Select(v => v.path));
+        if (selected != "" && !paths.Contains(selected))
+        {
+            paths.Add(selected); // a folder chosen in Settings
+            labels.Add(selected);
+        }
+        box.ItemsSource = labels;
+        box.PlaceholderText = list.Count > 0 ? "Choose one…" : empty;
+        box.SelectedIndex = paths.IndexOf(selected);
         filling = false;
+    }
+
+    private void FillBoxes()
+    {
+        Fill(CardBox, cardPaths, volumes, source, "No card detected yet");
+        Fill(DriveBox, drivePaths, drives, config.destination, "No drive detected");
     }
 
     private void DrawDevices()
@@ -129,42 +141,21 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ClearFolder()
-    {
-        folder = "";
-        FolderBox.Text = "";
-    }
+    private void ClearFolder() => folder = "";
 
-    // Wait for a pause in typing before reading the card again.
-    private async void FolderTyped(object sender, TextChangedEventArgs e)
-    {
-        if (FolderBox.Text == folder) return; // cleared by the app
-        folder = FolderBox.Text;
-        sequence++;
-        ready = false;
-        OffloadButton.IsEnabled = false;
-        int mine = ++typing;
-        await Task.Delay(400);
-        if (mine == typing) await UpdatePreview();
-    }
-
-    private void SetSource(string path)
-    {
-        source = path;
-        CardPath.Text = path;
-    }
+    private void SetSource(string path) => source = path;
 
     private void CardPicked(object sender, SelectionChangedEventArgs e)
     {
         if (filling || CardBox.SelectedIndex < 0) return;
-        SetSource(volumes[CardBox.SelectedIndex].path);
+        SetSource(cardPaths[CardBox.SelectedIndex]);
         _ = UpdatePreview();
     }
 
     private void DrivePicked(object sender, SelectionChangedEventArgs e)
     {
         if (filling || DriveBox.SelectedIndex < 0) return;
-        SetDestination(drives[DriveBox.SelectedIndex].path);
+        SetDestination(drivePaths[DriveBox.SelectedIndex]);
     }
 
     private async Task<string?> ChooseFolder()
@@ -180,32 +171,9 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void BrowseCard(object sender, RoutedEventArgs e)
-    {
-        if (await ChooseFolder() is not { } path) return;
-        SetSource(path);
-        Fill(CardBox, volumes, source, "No card detected yet");
-        await UpdatePreview();
-    }
-
-    private async void BrowseDrive(object sender, RoutedEventArgs e)
-    {
-        if (await ChooseFolder() is not { } path) return;
-        SetDestination(path);
-        Fill(DriveBox, drives, path, "No drive detected");
-    }
-
     private void SetDestination(string path)
     {
         config = config with { destination = path };
-        DrivePath.Text = path;
-        _ = SaveSettings();
-    }
-
-    private void DeleteToggled(object sender, RoutedEventArgs e)
-    {
-        if (loading) return;
-        config = config with { delete_after = DeleteSwitch.IsOn };
         _ = SaveSettings();
     }
 
@@ -235,7 +203,7 @@ public sealed partial class MainWindow : Window
         if (running) return;
         if (device == "" || source == "" || config.destination == "")
         {
-            Summary.Text = "Pick a device, a card and a folder on the external drive.";
+            Summary.Text = "Choose the device, the card and the drive.";
             return;
         }
         Summary.Text = "Reading the card…";
@@ -266,7 +234,7 @@ public sealed partial class MainWindow : Window
         running = job.state == "running";
         JobPanel.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         OffloadButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
-        foreach (var control in new Control[] { CardBox, DriveBox, CardBrowse, DriveBrowse, DeleteSwitch, DevicesButton, FolderBox }
+        foreach (var control in new Control[] { CardBox, DriveBox, SettingsButton }
                      .Concat(DeviceGrid.Children.OfType<Control>()))
             control.IsEnabled = !running;
         if (running)
@@ -313,12 +281,34 @@ public sealed partial class MainWindow : Window
         catch (EngineException error) { Say(error.Message, false); }
     }
 
-    private async void EditDevices(object sender, RoutedEventArgs e)
+    private async void OpenSettings(object sender, RoutedEventArgs e)
     {
         var rows = new StackPanel { Spacing = 8 };
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Colors.IndianRed) };
-
         var entries = new List<Func<Device>>();
+        string card = source, drive = config.destination;
+
+        TextBlock Heading(string text) => new() { Text = text, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"], Margin = new Thickness(0, 8, 0, 0) };
+        TextBlock Note(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, Opacity = 0.7 };
+
+        FrameworkElement Place(string title, string path, Action<string> chosen)
+        {
+            var grid = new Grid { ColumnSpacing = 12 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var text = new TextBlock { Text = title + "\n" + (path == "" ? "Not chosen" : path), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, IsTextSelectionEnabled = true };
+            var button = new Button { Content = "Choose…" };
+            button.Click += async (_, _) =>
+            {
+                if (await ChooseFolder() is not { } picked) return;
+                chosen(picked);
+                text.Text = title + "\n" + picked;
+            };
+            Grid.SetColumn(button, 1);
+            grid.Children.Add(text);
+            grid.Children.Add(button);
+            return grid;
+        }
 
         void Add(Device d, bool open)
         {
@@ -353,12 +343,22 @@ public sealed partial class MainWindow : Window
         string found = "";
         try { found = (await engine.Send<Found>("found")).text; }
         catch (EngineException problem) { error.Text = problem.Message; }
-        var panel = new StackPanel { Spacing = 12, MinWidth = 420 };
-        panel.Children.Add(new TextBlock
-        {
-            Text = "Leave the pattern blank to follow how the drive is already organised. Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; use / for folders inside folders.",
-            TextWrapping = TextWrapping.Wrap,
-        });
+
+        var delete = new ToggleSwitch { Header = "Delete from card after verifying", IsOn = config.delete_after };
+        var once = new TextBox { PlaceholderText = "Automatic", Text = folder };
+
+        var panel = new StackPanel { Spacing = 8, MinWidth = 420 };
+        panel.Children.Add(Heading("Locations"));
+        panel.Children.Add(Note("Cards and drives are found automatically. Pick a folder here to use somewhere else."));
+        panel.Children.Add(Place("SD card folder", card, p => card = p));
+        panel.Children.Add(Place("External drive folder", drive, p => drive = p));
+        panel.Children.Add(Heading("After copying"));
+        panel.Children.Add(delete);
+        panel.Children.Add(Heading("Next offload"));
+        panel.Children.Add(Note("Name the folder yourself, just this once. Leave blank for automatic."));
+        panel.Children.Add(once);
+        panel.Children.Add(Heading("Devices and folder names"));
+        panel.Children.Add(Note("Leave the pattern blank to follow how the drive is already organised. Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; use / for folders inside folders."));
         panel.Children.Add(new TextBlock { Text = found, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         panel.Children.Add(rows);
         panel.Children.Add(more);
@@ -367,7 +367,7 @@ public sealed partial class MainWindow : Window
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot,
-            Title = "Devices and folder names",
+            Title = "Settings",
             Content = new ScrollViewer { Content = panel },
             PrimaryButtonText = "Save",
             CloseButtonText = "Cancel",
@@ -379,7 +379,11 @@ public sealed partial class MainWindow : Window
             var devices = entries.Select(read => read()).ToList();
             try
             {
+                config = config with { destination = drive, delete_after = delete.IsOn };
                 await Save(devices);
+                SetSource(card);
+                folder = once.Text.Trim();
+                FillBoxes();
                 DrawDevices();
                 _ = UpdatePreview();
             }

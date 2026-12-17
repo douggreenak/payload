@@ -29,7 +29,7 @@ struct SelfTest {
                     await snapshot("mac-done.png")
                     model.editing = true
                     await pause(1)
-                    await snapshot("mac-devices.png", of: window.attachedSheet)
+                    await snapshot("mac-settings.png", of: window.attachedSheet)
                     model.editing = false
                 }
             }

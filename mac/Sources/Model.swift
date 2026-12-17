@@ -13,7 +13,7 @@ final class Model: ObservableObject {
     @Published var destination = ""
     @Published var folder = ""
     @Published var deleteAfter = true
-    @Published var summary = "Pick a device, a card and a folder on the external drive."
+    @Published var summary = "Choose the device, the card and the drive."
     @Published var ready = false
     @Published var running = false
     @Published var progress = 0.0
@@ -131,7 +131,7 @@ final class Model: ObservableObject {
         ready = false
         if running { return }
         if device.isEmpty || source.isEmpty || destination.isEmpty {
-            summary = "Pick a device, a card and a folder on the external drive."
+            summary = "Choose the device, the card and the drive."
             return
         }
         summary = "Reading the card…"

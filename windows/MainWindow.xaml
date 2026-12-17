@@ -7,30 +7,14 @@
             <StackPanel Spacing="12" Padding="24" MaxWidth="640">
                 <Grid>
                     <TextBlock Text="Payload" Style="{StaticResource TitleTextBlockStyle}" />
-                    <Button x:Name="DevicesButton" Content="Devices…" HorizontalAlignment="Right" Click="EditDevices" />
+                    <Button x:Name="SettingsButton" Content="Settings" HorizontalAlignment="Right" Click="OpenSettings" />
                 </Grid>
 
                 <TextBlock Text="Where did this card come from?" Style="{StaticResource BodyStrongTextBlockStyle}" />
                 <Grid x:Name="DeviceGrid" ColumnSpacing="8" RowSpacing="8" />
 
-                <TextBlock Text="SD card" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
-                <ComboBox x:Name="CardBox" Header="Detected" HorizontalAlignment="Stretch" SelectionChanged="CardPicked" />
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                    <TextBlock x:Name="CardPath" Text="Nothing chosen" VerticalAlignment="Center" TextWrapping="Wrap" />
-                    <Button x:Name="CardBrowse" Grid.Column="1" Content="Choose folder…" Click="BrowseCard" />
-                </Grid>
-
-                <TextBlock Text="External drive" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
-                <ComboBox x:Name="DriveBox" Header="Detected" HorizontalAlignment="Stretch" SelectionChanged="DrivePicked" />
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                    <TextBlock x:Name="DrivePath" Text="Nothing chosen" VerticalAlignment="Center" TextWrapping="Wrap" />
-                    <Button x:Name="DriveBrowse" Grid.Column="1" Content="Choose folder…" Click="BrowseDrive" />
-                </Grid>
-                <ToggleSwitch x:Name="DeleteSwitch" Header="Delete from card after verifying" IsOn="True" Toggled="DeleteToggled" />
-
-                <TextBox x:Name="FolderBox" Header="New folder name" PlaceholderText="Automatic" TextChanged="FolderTyped" />
+                <ComboBox x:Name="CardBox" Header="SD card" HorizontalAlignment="Stretch" SelectionChanged="CardPicked" />
+                <ComboBox x:Name="DriveBox" Header="External drive" HorizontalAlignment="Stretch" SelectionChanged="DrivePicked" />
 
                 <TextBlock x:Name="Summary" IsTextSelectionEnabled="True" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,8,0,0" />
                 <Button x:Name="OffloadButton" Content="Offload" HorizontalAlignment="Stretch" Height="44"

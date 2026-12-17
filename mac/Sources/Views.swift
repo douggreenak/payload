@@ -20,29 +20,13 @@ struct ContentView: View {
                         }
                     }
                 }
-                Section("SD card") {
-                    volumePicker(model.volumes, selection: $model.source, empty: "No card detected yet") {
-                        model.updatePreview()
+                Section {
+                    volumePicker("SD card", model.volumes, selection: $model.source,
+                                 empty: "No card detected yet") { model.updatePreview() }
+                    volumePicker("External drive", model.volumes.filter { !$0.card },
+                                 selection: $model.destination, empty: "No drive detected") {
+                        model.settingsChanged()
                     }
-                    location(model.source) {
-                        if let path = model.chooseFolder("Choose the SD card") {
-                            model.source = path
-                            model.updatePreview()
-                        }
-                    }
-                }
-                Section("External drive") {
-                    volumePicker(model.volumes.filter { !$0.card }, selection: $model.destination,
-                                 empty: "No drive detected") { model.settingsChanged() }
-                    location(model.destination) {
-                        if let path = model.chooseFolder("Choose a folder on the external drive") {
-                            model.destination = path
-                            model.settingsChanged()
-                        }
-                    }
-                    Toggle("Delete from card after verifying", isOn: Binding(
-                        get: { model.deleteAfter },
-                        set: { model.deleteAfter = $0; model.settingsChanged() }))
                 }
             }
             .formStyle(.grouped)
@@ -50,21 +34,12 @@ struct ContentView: View {
 
             footer
         }
-        .frame(minWidth: 480, minHeight: 700)
+        .frame(minWidth: 480, minHeight: 480)
         .sheet(isPresented: $model.editing) { DeviceEditor(model: model) }
     }
 
     private var footer: some View {
         VStack(spacing: 10) {
-            HStack {
-                Text("New folder name")
-                TextField("New folder name", text: Binding(
-                    get: { model.folder }, set: { if $0 != model.folder { model.folderTyped($0) } }),
-                    prompt: Text("Automatic"))
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
-                    .disabled(model.running)
-            }
             Text(model.summary).multilineTextAlignment(.center).foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -88,30 +63,24 @@ struct ContentView: View {
             HStack {
                 Text("Payload \(model.version)").font(.caption).foregroundStyle(.tertiary)
                 Spacer()
-                Button("Devices…") { model.editing = true }.disabled(model.running)
+                Button("Settings…") { model.editing = true }.disabled(model.running)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding([.horizontal, .bottom], 20)
     }
 
-    private func volumePicker(_ list: [Volume], selection: Binding<String>, empty: String,
-                              changed: @escaping () -> Void) -> some View {
-        Picker("Detected", selection: Binding(
-            get: { list.contains { $0.path == selection.wrappedValue } ? selection.wrappedValue : "" },
+    private func volumePicker(_ title: String, _ list: [Volume], selection: Binding<String>,
+                              empty: String, changed: @escaping () -> Void) -> some View {
+        let current = selection.wrappedValue
+        let custom = !current.isEmpty && !list.contains { $0.path == current }
+        return Picker(title, selection: Binding(
+            get: { current },
             set: { if !$0.isEmpty { selection.wrappedValue = $0; changed() } })
         ) {
-            Text(list.isEmpty ? empty : "Choose a drive…").tag("")
+            if current.isEmpty { Text(list.isEmpty ? empty : "Choose one…").tag("") }
             ForEach(list, id: \.path) { Text($0.label).tag($0.path) }
-        }
-    }
-
-    private func location(_ path: String, choose: @escaping () -> Void) -> some View {
-        LabeledContent {
-            Button("Choose Folder…", action: choose)
-        } label: {
-            Text("Location")
-            Text(path.isEmpty ? "Nothing chosen" : path)
+            if custom { Text(current).tag(current) }
         }
     }
 }
@@ -127,60 +96,106 @@ struct DeviceEditor: View {
     @State private var rows: [Row] = []
     @State private var error = ""
     @State private var found = ""
+    @State private var source = ""
+    @State private var destination = ""
+    @State private var deleteAfter = true
+    @State private var folder = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Devices and folder names").font(.headline)
-            Text("Leave the pattern blank to follow how the drive is already organised. Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; use / for folders inside folders.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(found).foregroundStyle(.secondary).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            Text("Settings").font(.title2.bold())
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach($rows) { $row in
-                        DisclosureGroup(isExpanded: $row.open) {
-                            Grid(alignment: .leading, verticalSpacing: 6) {
-                                field("Name") { TextField("Device name", text: $row.device.name) }
-                                field("Next number") {
-                                    TextField("Next number", value: $row.device.next, format: .number.grouping(.never))
-                                        .frame(width: 80)
+                VStack(alignment: .leading, spacing: 16) {
+                    section("Locations",
+                            "Cards and drives are found automatically. Pick a folder here to use somewhere else.") {
+                        place("SD card folder", source) {
+                            if let path = model.chooseFolder("Choose the SD card") { source = path }
+                        }
+                        place("External drive folder", destination) {
+                            if let path = model.chooseFolder("Choose a folder on the external drive") { destination = path }
+                        }
+                    }
+                    section("After copying", nil) {
+                        Toggle("Delete from card after verifying", isOn: $deleteAfter)
+                    }
+                    section("Next offload", "Name the folder yourself, just this once. Leave blank for automatic.") {
+                        TextField("Folder name", text: $folder, prompt: Text("Automatic"))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    section("Devices and folder names",
+                            "Leave the pattern blank to follow how the drive is already organised. Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; use / for folders inside folders.") {
+                        Text(found).foregroundStyle(.secondary).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ForEach($rows) { $row in
+                            DisclosureGroup(isExpanded: $row.open) {
+                                Grid(alignment: .leading, verticalSpacing: 6) {
+                                    field("Name") { TextField("Device name", text: $row.device.name) }
+                                    field("Next number") {
+                                        TextField("Next number", value: $row.device.next, format: .number.grouping(.never))
+                                            .frame(width: 80)
+                                    }
+                                    field("Pattern") {
+                                        TextField("Pattern", text: $row.device.pattern, prompt: Text("Follow the drive"))
+                                    }
+                                    field("Leave on card") {
+                                        TextField("File types", text: $row.device.skip, prompt: Text("e.g. LRF THM"))
+                                    }
+                                    field("Keep card folders") {
+                                        Toggle("Keep the card's folders", isOn: $row.device.keep_folders)
+                                    }
                                 }
-                                field("Pattern") {
-                                    TextField("Pattern", text: $row.device.pattern, prompt: Text("Follow the drive"))
-                                }
-                                field("Leave on card") {
-                                    TextField("File types", text: $row.device.skip, prompt: Text("e.g. LRF THM"))
-                                }
-                                field("Keep card folders") {
-                                    Toggle("Keep the card's folders", isOn: $row.device.keep_folders)
-                                }
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                Button("Remove Device") { rows.removeAll { $0.id == row.id } }
+                            } label: {
+                                Text(row.device.name.isEmpty ? "New device" : row.device.name)
                             }
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            Button("Remove Device") { rows.removeAll { $0.id == row.id } }
-                        } label: {
-                            Text(row.device.name.isEmpty ? "New device" : row.device.name)
+                        }
+                        Button("Add Device") {
+                            rows.append(Row(device: Device(name: "", next: 1, pattern: "", skip: "", keep_folders: false), open: true))
                         }
                     }
                 }
                 .padding(.trailing, 8)
             }
-            .frame(height: 300)
+            .frame(height: 440)
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
             HStack {
-                Button("Add Device") {
-                    rows.append(Row(device: Device(name: "", next: 1, pattern: "", skip: "", keep_folders: false), open: true))
-                }
                 Spacer()
                 Button("Cancel") { model.editing = false }.keyboardShortcut(.cancelAction)
                 Button("Save") { save() }.keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 460)
-        .onAppear { rows = model.devices.enumerated().map { Row(device: $0.element, open: $0.offset == 0) } }
+        .frame(width: 480)
+        .onAppear {
+            rows = model.devices.map { Row(device: $0) }
+            source = model.source
+            destination = model.destination
+            deleteAfter = model.deleteAfter
+            folder = model.folder
+        }
         .task { found = (try? await model.engine.send("found", as: Found.self))?.text ?? "" }
+    }
+
+    private func section<Content: View>(_ title: String, _ note: String?,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            if let note {
+                Text(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            content()
+        }
+    }
+
+    private func place(_ title: String, _ path: String, choose: @escaping () -> Void) -> some View {
+        LabeledContent {
+            Button("Choose…", action: choose)
+        } label: {
+            Text(title)
+            Text(path.isEmpty ? "Not chosen" : path).textSelection(.enabled)
+        }
     }
 
     private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
@@ -193,9 +208,12 @@ struct DeviceEditor: View {
     private func save() {
         Task {
             do {
+                model.source = source
+                model.destination = destination
+                model.deleteAfter = deleteAfter
                 try await model.save(rows.map(\.device))
+                model.folderTyped(folder.trimmingCharacters(in: .whitespaces))
                 model.editing = false
-                model.updatePreview()
             } catch {
                 self.error = error.localizedDescription
             }

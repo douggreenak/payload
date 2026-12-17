@@ -39,7 +39,6 @@ function Shot($name) {
 }
 
 $device = ById "Device0"
-Wait-For "the card to be detected" { (Text "CardPath") -ne "Nothing chosen" } | Out-Null
 $device.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
 $go = ById "OffloadButton"
 Wait-For "the Offload button" { $go.Current.IsEnabled } | Out-Null
@@ -49,9 +48,9 @@ $go.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke
 Wait-For "the copy to finish" { (Text "Message") -like "Done.*" } | Out-Null
 "message: $(Text 'Message')"
 Shot "windows-done.png"
-(ById "DevicesButton").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+(ById "SettingsButton").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 $cancel = Wait-For "the dialog" { Find $ui::NameProperty "Cancel" }
-Shot "windows-devices.png"
+Shot "windows-settings.png"
 $cancel.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 Start-Sleep -Seconds 1
 $ids = @($AppId) + @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$AppId" | ForEach-Object ProcessId)
