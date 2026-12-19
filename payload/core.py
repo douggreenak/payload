@@ -17,7 +17,7 @@ from payload import patterns
 
 CHUNK = 4 * 1024 * 1024
 MANIFEST = "payload-manifest.txt"
-INCOMPLETE = " (INCOMPLETE)"
+DEFAULT_MARKER = patterns.DEFAULT_MARKER
 
 # Everything inside these top-level card folders is treated as footage.
 FOOTAGE_DIRS = {"DCIM", "PRIVATE", "CONTENTS"}
@@ -36,15 +36,16 @@ DEVICE_DEFAULTS = {
     "keep_folders": False,  # keep the card's folders instead of one flat folder
 }
 
+# Offered by "Add common devices"; a new install starts with none.
+TEMPLATES = [{**DEVICE_DEFAULTS, "name": n} for n in ("DJI Mini 2", "RC Plane", "FPV Drone", "Canon")]
+
 DEFAULT_CONFIG = {
     "destination": "",
     "delete_after": True,
-    "devices": [
-        {"name": "DJI Mini 2", "next": 1},
-        {"name": "RC Plane", "next": 1},
-        {"name": "FPV Drone", "next": 1},
-        {"name": "Canon", "next": 1},
-    ],
+    "devices": [],
+    "marker": DEFAULT_MARKER,  # added to a folder's name while it is still being copied
+    "card_names": "",          # drives whose name has one of these words are cards
+    "ignore_names": "",        # drives whose name has one of these words are never listed
 }
 
 
@@ -71,7 +72,19 @@ def load_config():
     except (OSError, ValueError) as e:
         raise PayloadError(f"Could not read settings file {config_path()}: {e}")
     config["devices"] = [{**DEVICE_DEFAULTS, **d} for d in config["devices"]]
+    config["marker"] = clean_marker(config.get("marker"))
+    patterns.set_marker(config["marker"])
     return config
+
+
+def clean_marker(text):
+    """A short tag, always starting with a space, that is safe in a folder name."""
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", str(text or "")).strip()[:30].rstrip(". ")
+    return " " + text if text else DEFAULT_MARKER
+
+
+def words(text):
+    return [w for w in re.split(r"[\s,;]+", str(text or "").lower()) if w]
 
 
 def save_config(config):
@@ -113,9 +126,14 @@ def _mounted_paths():
                     yield mount
 
 
-def list_volumes():
+def list_volumes(config=None):
+    config = config or load_config()
+    cards, ignored = words(config.get("card_names")), words(config.get("ignore_names"))
     volumes = []
     for path in _mounted_paths():
+        name = (os.path.basename(path.rstrip("/\\")) or path).lower()
+        if any(w in name for w in ignored):
+            continue
         try:
             usage = shutil.disk_usage(path)
             has_dcim = os.path.isdir(os.path.join(path, "DCIM"))
@@ -123,7 +141,7 @@ def list_volumes():
             continue  # empty card reader slot, or no permission
         if not usage.total:
             continue
-        volumes.append({"path": path, "free": usage.free, "total": usage.total, "card": has_dcim})
+        volumes.append({"path": path, "free": usage.free, "total": usage.total, "card": has_dcim or any(w in name for w in cards)})
     return volumes
 
 
@@ -215,7 +233,7 @@ def plan_folder(destination, device, when, devices=(), override=""):
         final = destination / relative
         if destination not in final.resolve().parents:
             raise PayloadError("The new folder has to be inside the external drive folder.")
-        if final.exists() or final.with_name(final.name + INCOMPLETE).exists():
+        if final.exists() or final.with_name(final.name + patterns.marker()).exists():
             raise PayloadError(f"“{relative}” already exists on the drive. Choose a new folder name.")
         return relative, None, "Name typed by you."
 
@@ -244,7 +262,7 @@ def plan_folder(destination, device, when, devices=(), override=""):
     for number in range(number, number + 10000):
         relative = patterns.render(pattern, name, number, when)
         final = destination / relative
-        if not (final.exists() or final.with_name(final.name + INCOMPLETE).exists()):
+        if not (final.exists() or final.with_name(final.name + patterns.marker()).exists()):
             break
     return relative, number, why
 
@@ -406,7 +424,7 @@ def offload(source, destination, device, delete_after=True,
 
     number = info["number"]
     final = destination / info["folder"]
-    working = final.with_name(final.name + INCOMPLETE)
+    working = final.with_name(final.name + patterns.marker())
     working.mkdir(parents=True)
 
     def ticker(phase, name):

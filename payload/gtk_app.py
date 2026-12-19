@@ -257,6 +257,9 @@ class Window(Adw.ApplicationWindow):
         self.go.set_sensitive(False)
         if self.running:
             return
+        if self.config and not self.config["devices"]:
+            self.summary.set_text("No devices yet. Open Settings and add one.")
+            return
         if not (self.config and self.device and self.card.path and self.config["destination"]):
             self.summary.set_text("Choose the device, the card and the drive.")
             return
@@ -323,6 +326,19 @@ class Window(Adw.ApplicationWindow):
         once.add(name_once)
         page.add(once)
 
+        advanced = Adw.PreferencesGroup(
+            title="Advanced",
+            description="Words are matched against the drive's name. Separate them with spaces.")
+        marker = Adw.EntryRow(title="Tag added to a folder while it is copying",
+                              text=self.config["marker"].strip())
+        card_names = Adw.EntryRow(title="Always treat drives named like this as cards",
+                                  text=self.config["card_names"])
+        ignore_names = Adw.EntryRow(title="Never list drives named like this",
+                                    text=self.config["ignore_names"])
+        for row in (marker, card_names, ignore_names):
+            advanced.add(row)
+        page.add(advanced)
+
         group = Adw.PreferencesGroup(
             title="Devices and folder names",
             description="Leave the pattern blank to follow how the drive is already organised. "
@@ -366,6 +382,14 @@ class Window(Adw.ApplicationWindow):
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
         more = Gtk.Button(label="Add device")
         more.connect("clicked", lambda _: add({**core.DEVICE_DEFAULTS, "name": ""}, True))
+        common = Gtk.Button(label="Add common devices")
+
+        def add_common(_):
+            have = {item[0].get_text().lower() for item in rows}
+            for device in core.TEMPLATES:
+                if device["name"].lower() not in have:
+                    add(device)
+        common.connect("clicked", add_common)
         save = Gtk.Button(label="Save")
         save.add_css_class("suggested-action")
         error = self._label()
@@ -377,7 +401,8 @@ class Window(Adw.ApplicationWindow):
                         "keep_folders": keep.get_active()}
                        for name, number, pattern, skip, keep in rows]
             try:
-                self.engine.save(chosen["drive"], delete.get_active(), devices)
+                self.engine.save(chosen["drive"], delete.get_active(), devices,
+                                 marker.get_text(), card_names.get_text(), ignore_names.get_text())
             except (core.PayloadError, OSError) as problem:
                 error.set_text(str(problem))
                 return
@@ -391,6 +416,7 @@ class Window(Adw.ApplicationWindow):
             dialog.close()
         save.connect("clicked", commit)
         buttons.append(more)
+        buttons.append(common)
         buttons.append(save)
         actions.add(buttons)
         actions.add(error)

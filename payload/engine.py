@@ -45,24 +45,29 @@ class Engine:
         return self.worker is not None and self.worker.is_alive()
 
     def state(self):
-        volumes = core.list_volumes()
+        config = core.load_config()
+        volumes = core.list_volumes(config)
         for v in volumes:
             name = os.path.basename(v["path"].rstrip("/\\")) or v["path"]
             v["label"] = f"{name} · {size_text(v['free'])} free"
-        return {"version": __version__, "config": core.load_config(), "volumes": volumes,
-                "job": self.job}
+        return {"version": __version__, "config": config, "volumes": volumes,
+                "job": self.job, "templates": core.TEMPLATES}
 
-    def save(self, destination, delete_after, devices):
+    def save(self, destination, delete_after, devices, marker=None, card_names=None,
+             ignore_names=None):
         with self.lock:
             if self.busy():
                 raise core.PayloadError("Wait for the current copy to finish.")
             devices = [self._tidy(d) for d in devices]
-            if not devices:
-                raise core.PayloadError("Keep at least one device.")
             if len({d["name"].lower() for d in devices}) != len(devices):
                 raise core.PayloadError("Two devices have the same name.")
+            old = core.load_config()
+            pick = lambda new, key: old[key] if new is None else " ".join(str(new).split())
             core.save_config({"destination": str(destination).strip(),
-                              "delete_after": bool(delete_after), "devices": devices})
+                              "delete_after": bool(delete_after), "devices": devices,
+                              "marker": core.clean_marker(pick(marker, "marker")),
+                              "card_names": pick(card_names, "card_names"),
+                              "ignore_names": pick(ignore_names, "ignore_names")})
         return {}
 
     def _tidy(self, device):

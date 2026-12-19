@@ -100,6 +100,9 @@ struct DeviceEditor: View {
     @State private var destination = ""
     @State private var deleteAfter = true
     @State private var folder = ""
+    @State private var marker = ""
+    @State private var cardNames = ""
+    @State private var ignoreNames = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -120,6 +123,14 @@ struct DeviceEditor: View {
                     }
                     section("Next offload", "Name the folder yourself, just this once. Leave blank for automatic.") {
                         TextField("Folder name", text: $folder, prompt: Text("Automatic"))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    section("Advanced", "Words are matched against the drive's name. Separate them with spaces.") {
+                        TextField("Tag added to a folder while it is copying", text: $marker)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Always treat drives named like this as cards", text: $cardNames)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Never list drives named like this", text: $ignoreNames)
                             .textFieldStyle(.roundedBorder)
                     }
                     section("Devices and folder names",
@@ -151,14 +162,22 @@ struct DeviceEditor: View {
                                 Text(row.device.name.isEmpty ? "New device" : row.device.name)
                             }
                         }
-                        Button("Add Device") {
-                            rows.append(Row(device: Device(name: "", next: 1, pattern: "", skip: "", keep_folders: false), open: true))
+                        HStack {
+                            Button("Add Device") {
+                                rows.append(Row(device: Device(name: "", next: 1, pattern: "", skip: "", keep_folders: false), open: true))
+                            }
+                            Button("Add Common Devices") {
+                                for template in model.templates where !rows.contains(where: {
+                                    $0.device.name.lowercased() == template.name.lowercased() }) {
+                                    rows.append(Row(device: template))
+                                }
+                            }
                         }
                     }
                 }
                 .padding(.trailing, 8)
             }
-            .frame(height: 440)
+            .frame(height: 480)
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
             HStack {
                 Spacer()
@@ -174,6 +193,9 @@ struct DeviceEditor: View {
             destination = model.destination
             deleteAfter = model.deleteAfter
             folder = model.folder
+            marker = model.marker.trimmingCharacters(in: .whitespaces)
+            cardNames = model.cardNames
+            ignoreNames = model.ignoreNames
         }
         .task { found = (try? await model.engine.send("found", as: Found.self))?.text ?? "" }
     }
@@ -211,6 +233,9 @@ struct DeviceEditor: View {
                 model.source = source
                 model.destination = destination
                 model.deleteAfter = deleteAfter
+                model.marker = marker
+                model.cardNames = cardNames
+                model.ignoreNames = ignoreNames
                 try await model.save(rows.map(\.device))
                 model.folderTyped(folder.trimmingCharacters(in: .whitespaces))
                 model.editing = false

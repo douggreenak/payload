@@ -260,6 +260,50 @@ class PatternTests(Base):
             core.check_paths(self.card, self.drive)
 
 
+class FlexibleTests(Base):
+    def volumes(self, *names):
+        paths = [f"/media/doug/{n}" for n in names]
+        return mock.patch.object(core, "_mounted_paths", lambda: iter(paths)), \
+            mock.patch("shutil.disk_usage", return_value=mock.Mock(free=1, total=2))
+
+    def list(self, **options):
+        a, b = self.volumes("EOS_DIGITAL", "BACKUP", "Photos")
+        with a, b, mock.patch("os.path.isdir", return_value=False):
+            return {os.path.basename(v["path"]): v["card"] for v in core.list_volumes(
+                {**core.DEFAULT_CONFIG, **options})}
+
+    def test_card_and_ignore_names(self):
+        self.assertFalse(any(self.list().values()))
+        self.assertTrue(self.list(card_names="eos, nikon")["EOS_DIGITAL"])
+        self.assertNotIn("BACKUP", self.list(ignore_names="backup"))
+
+    def test_starts_with_no_devices_and_offers_templates(self):
+        self.assertEqual(core.load_config()["devices"], [])
+        app = engine.Engine()
+        self.assertIn("Canon", [d["name"] for d in app.state()["templates"]])
+        app.save(str(self.drive), True, [])  # an empty list is allowed
+        self.assertEqual(core.load_config()["devices"], [])
+
+    def test_marker_is_a_setting(self):
+        self.put("DCIM/a.mp4")
+        app = engine.Engine()
+        app.save(str(self.drive), True, [{"name": "Canon"}], marker="(copying)")
+        self.assertEqual(core.load_config()["marker"], " (copying)")
+        (self.drive / "Canon 1 (copying)").mkdir()
+        self.assertIn("Canon 2", app.preview(str(self.card), "Canon")["text"])
+        (self.drive / "Canon 2 (INCOMPLETE)").mkdir()  # left by an older setting
+        self.assertIn("Canon 3", app.preview(str(self.card), "Canon")["text"])
+
+    def test_saving_keeps_options_not_sent(self):
+        app = engine.Engine()
+        app.save(str(self.drive), True, [{"name": "A"}], marker="(x)", card_names="eos",
+                 ignore_names="backup")
+        app.save(str(self.drive), False, [{"name": "A"}])
+        config = core.load_config()
+        self.assertEqual((config["marker"], config["card_names"], config["ignore_names"]),
+                         (" (x)", "eos", "backup"))
+
+
 class EngineTests(Base):
     def talk(self, *requests):
         """Send requests to a real engine process and return its replies."""

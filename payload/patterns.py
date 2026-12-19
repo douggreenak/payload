@@ -19,7 +19,26 @@ BAD = re.compile(r'[<>:"\\|?*\x00-\x1f]')
 DATE = re.compile(r"(?<!\d)(20\d\d)([-_. ]?)(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])(?!\d)")
 YEAR_MONTH = re.compile(r"(20\d\d)([-_. ])(0[1-9]|1[0-2])")
 YEAR = re.compile(r"20\d\d")
-INCOMPLETE = re.compile(r" \(INCOMPLETE\)$", re.IGNORECASE)
+DEFAULT_MARKER = " (INCOMPLETE)"
+_markers = [DEFAULT_MARKER]
+
+
+def marker():
+    return _markers[-1]
+
+
+def set_marker(text):
+    """Folders left over from an earlier marker are still recognised."""
+    if text not in _markers:
+        _markers.append(text)
+    _markers.append(_markers.pop(_markers.index(text)))
+
+
+def strip_marker(name):
+    for text in _markers:
+        if name.lower().endswith(text.lower()):
+            return name[:-len(text)]
+    return name
 
 
 def check(pattern):
@@ -58,7 +77,7 @@ def numbers(paths, pattern, device):
         regex += re.escape(pattern[end:m.start()]) + (r"(\d+)" if m[1] == "n" else shapes[m[1]])
         end = m.end()
     regex = re.compile(regex + re.escape(pattern[end:]), re.IGNORECASE)
-    return [int(m[m.lastindex]) for p in paths if (m := regex.fullmatch(INCOMPLETE.sub("", p)))]
+    return [int(m[m.lastindex]) for p in paths if (m := regex.fullmatch(strip_marker(p)))]
 
 
 def folders(root, manifest):
@@ -125,7 +144,7 @@ def matches(paths, name, other_names=()):
     longer = [_name_regex(o) for o in other_names if len(o) > len(name) and regex.search(o)]
     found = []
     for path in paths:
-        parts = INCOMPLETE.sub("", path).split("/")
+        parts = strip_marker(path).split("/")
         if any(r.search(path) for r in longer):
             continue
         last = _date_tokens(parts[-1])
@@ -143,7 +162,7 @@ def matches(paths, name, other_names=()):
         if hit:
             head, tail = head.replace("{device}", word), tail.replace("{device}", word)
         parents = [_parent_tokens(p, name) for p in parts[:-1]]
-        found.append(("/".join([*parents, head + token]), tail, number, INCOMPLETE.sub("", path)))
+        found.append(("/".join([*parents, head + token]), tail, number, strip_marker(path)))
     return found
 
 
@@ -195,7 +214,7 @@ def styles(paths, limit=8):
     """Numbered folder styles on the drive, to show the user: [(pattern, highest)]."""
     highest, count = {}, Counter()
     for path in paths:
-        parts = INCOMPLETE.sub("", path).split("/")
+        parts = strip_marker(path).split("/")
         split = _counter(_date_tokens(parts[-1]))
         if not split or not re.search(r"[^\W\d_]", TOKEN.sub("", split[0])):
             continue  # needs words before the number to be a naming style

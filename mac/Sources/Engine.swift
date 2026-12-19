@@ -13,6 +13,9 @@ struct Config: Codable {
     var destination: String
     var delete_after: Bool
     var devices: [Device]
+    var marker: String
+    var card_names: String
+    var ignore_names: String
 }
 
 struct Volume: Codable, Equatable {
@@ -40,6 +43,7 @@ struct EngineState: Codable {
     var config: Config
     var volumes: [Volume]
     var job: Job
+    var templates: [Device]
 }
 
 struct Preview: Codable {

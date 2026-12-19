@@ -11,12 +11,14 @@ using System.Threading.Tasks;
 namespace Payload;
 
 public record Device(string name, int next, string pattern = "", string skip = "", bool keep_folders = false);
-public record Config(string destination, bool delete_after, List<Device> devices);
+public record Config(string destination, bool delete_after, List<Device> devices,
+                     string marker = " (INCOMPLETE)", string card_names = "", string ignore_names = "");
 public record Volume(string path, string label, bool card);
 public record JobResult(List<string> problems);
 public record Job(string state, string? phase, double? done, double? total, string? file,
                   string? message, JobResult? result);
-public record EngineState(string version, Config config, List<Volume> volumes, Job job);
+public record EngineState(string version, Config config, List<Volume> volumes, Job job,
+                          List<Device>? templates = null);
 public record Preview(string text, int count);
 public record Found(string text);
 

@@ -19,6 +19,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly Engine engine = new();
     private Config config = new("", true, new List<Device>());
+    private List<Device> templates = new();
     private List<Volume> volumes = new();
     private List<Volume> drives = new();
     private string device = "", source = "";
@@ -59,6 +60,7 @@ public sealed partial class MainWindow : Window
     private void Apply(EngineState state)
     {
         Version.Text = "Payload " + state.version;
+        templates = state.templates ?? new();
         if (loading)
         {
             config = state.config;
@@ -183,6 +185,9 @@ public sealed partial class MainWindow : Window
         {
             ["destination"] = config.destination,
             ["delete_after"] = config.delete_after,
+            ["marker"] = config.marker,
+            ["card_names"] = config.card_names,
+            ["ignore_names"] = config.ignore_names,
             ["devices"] = devices,
         });
         config = (await engine.Send<EngineState>("state")).config;
@@ -201,6 +206,11 @@ public sealed partial class MainWindow : Window
         ready = false;
         OffloadButton.IsEnabled = false;
         if (running) return;
+        if (config.devices.Count == 0)
+        {
+            Summary.Text = "No devices yet. Open Settings and add one.";
+            return;
+        }
         if (device == "" || source == "" || config.destination == "")
         {
             Summary.Text = "Choose the device, the card and the drive.";
@@ -340,6 +350,16 @@ public sealed partial class MainWindow : Window
         foreach (var d in config.devices) Add(d, false);
         var more = new Button { Content = "Add device" };
         more.Click += (_, _) => Add(new Device("", 1), true);
+        var common = new Button { Content = "Add common devices" };
+        common.Click += (_, _) =>
+        {
+            var have = rows.Children.OfType<Expander>().Select(x => x.Header?.ToString()?.ToLowerInvariant()).ToList();
+            foreach (var template in templates)
+                if (!have.Contains(template.name.ToLowerInvariant())) Add(template, false);
+        };
+        var marker = new TextBox { Header = "Tag added to a folder while it is copying", Text = config.marker.Trim() };
+        var cardNames = new TextBox { Header = "Always treat drives named like this as cards", Text = config.card_names };
+        var ignoreNames = new TextBox { Header = "Never list drives named like this", Text = config.ignore_names };
         string found = "";
         try { found = (await engine.Send<Found>("found")).text; }
         catch (EngineException problem) { error.Text = problem.Message; }
@@ -357,11 +377,19 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(Heading("Next offload"));
         panel.Children.Add(Note("Name the folder yourself, just this once. Leave blank for automatic."));
         panel.Children.Add(once);
+        panel.Children.Add(Heading("Advanced"));
+        panel.Children.Add(Note("Words are matched against the drive's name. Separate them with spaces."));
+        panel.Children.Add(marker);
+        panel.Children.Add(cardNames);
+        panel.Children.Add(ignoreNames);
         panel.Children.Add(Heading("Devices and folder names"));
         panel.Children.Add(Note("Leave the pattern blank to follow how the drive is already organised. Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; use / for folders inside folders."));
         panel.Children.Add(new TextBlock { Text = found, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         panel.Children.Add(rows);
-        panel.Children.Add(more);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        buttons.Children.Add(more);
+        buttons.Children.Add(common);
+        panel.Children.Add(buttons);
         panel.Children.Add(error);
 
         var dialog = new ContentDialog
@@ -379,7 +407,7 @@ public sealed partial class MainWindow : Window
             var devices = entries.Select(read => read()).ToList();
             try
             {
-                config = config with { destination = drive, delete_after = delete.IsOn };
+                config = config with { destination = drive, delete_after = delete.IsOn, marker = marker.Text, card_names = cardNames.Text, ignore_names = ignoreNames.Text };
                 await Save(devices);
                 SetSource(card);
                 folder = once.Text.Trim();

@@ -21,6 +21,10 @@ final class Model: ObservableObject {
     @Published var message = ""
     @Published var messageIsGood = false
     @Published var editing = false
+    @Published var marker = " (INCOMPLETE)"
+    @Published var cardNames = ""
+    @Published var ignoreNames = ""
+    @Published var templates: [Device] = []
 
     private var sequence = 0
     private var loaded = false
@@ -48,6 +52,7 @@ final class Model: ObservableObject {
         do {
             let state = try await engine.send("state", as: EngineState.self)
             version = state.version
+            templates = state.templates
             if !loaded {
                 loaded = true
                 take(state.config)
@@ -72,6 +77,9 @@ final class Model: ObservableObject {
 
     private func take(_ config: Config) {
         devices = config.devices
+        marker = config.marker
+        cardNames = config.card_names
+        ignoreNames = config.ignore_names
         if !devices.contains(where: { $0.name == device }) { device = "" }
     }
 
@@ -97,6 +105,9 @@ final class Model: ObservableObject {
         _ = try await engine.send("save", [
             "destination": destination,
             "delete_after": deleteAfter,
+            "marker": marker,
+            "card_names": cardNames,
+            "ignore_names": ignoreNames,
             "devices": (list ?? devices).map {
                 ["name": $0.name, "next": $0.next, "pattern": $0.pattern, "skip": $0.skip,
                  "keep_folders": $0.keep_folders] as [String: Any]
@@ -130,6 +141,10 @@ final class Model: ObservableObject {
         let mine = sequence
         ready = false
         if running { return }
+        if devices.isEmpty {
+            summary = "No devices yet. Open Settings and add one."
+            return
+        }
         if device.isEmpty || source.isEmpty || destination.isEmpty {
             summary = "Choose the device, the card and the drive."
             return

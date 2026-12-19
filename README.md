@@ -65,6 +65,13 @@ The main window only asks which device the card came from. Everything else lives
 under **Settings**: other card or drive folders, whether to delete after verifying,
 and the folder names below.
 
+Nothing about your gear is built in. A new install starts with no devices; **Add
+common devices** in Settings adds the usual four. Under **Advanced** you can change
+the tag put on a folder while it is still copying (default `(INCOMPLETE)`), name
+drives that should always count as cards (for example `EOS`), and name drives
+that should never be listed (for example `Backup`). Copy verification stays on
+and can't be turned off.
+
 ## Folder names
 
 Each offload makes a new numbered folder. Payload looks a few levels into the
