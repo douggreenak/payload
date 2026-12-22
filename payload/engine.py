@@ -41,7 +41,7 @@ class Engine:
         self.app_pid = app_pid or os.getpid()  # the app that an update has to wait for
         self.update = {"state": "idle", "id": 0, "manual": False}
         self.updating = False
-        self.found = None
+        self.release = None
         self.lock = threading.Lock()
         self.cancel_requested = threading.Event()
         self.job = {"state": "idle"}
@@ -190,7 +190,7 @@ class Engine:
             fields = ({"state": "none", "message": f"Payload {__version__} is the latest version."}
                       if not found else
                       {"state": "available", "version": found["version"], "notes": found["notes"]})
-            self.found = found
+            self.release = found
         except updater.UpdateError as e:
             fields = {"state": "error", "message": str(e)}
         self._set_update(id=self.update["id"] + 1, **fields)
@@ -200,7 +200,7 @@ class Engine:
         with self.lock:
             if self.busy() or self.updating:
                 raise core.PayloadError("Wait for the current copy to finish.")
-            if self.update["state"] != "available" or not self.found:
+            if self.update["state"] != "available" or not self.release:
                 raise core.PayloadError("There is no update to install.")
             self.updating = True
             self._set_update(state="downloading", done=0, message="")
@@ -213,7 +213,7 @@ class Engine:
         try:
             def progress(done, total):
                 self._set_update(done=done / total if total else 0)
-            path = updater.download(self.found, folder, progress)
+            path = updater.download(self.release, folder, progress)
             self._set_update(state="installing", done=1)
             finish = updater.prepare(path, folder)
             keep = sys.platform == "win32"  # the setup program is run after the app quits

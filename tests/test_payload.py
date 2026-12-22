@@ -385,6 +385,13 @@ class UpdateTests(Base):
         with mock.patch.dict(os.environ, {"PAYLOAD_UPDATES": "off"}):
             self.assertTrue(updater.disabled())
 
+    def test_every_command_is_callable(self):
+        app = engine.Engine()
+        for command in engine.COMMANDS:
+            self.assertTrue(callable(getattr(app, command)), command)
+        app.update = {**app.update, "state": "available"}
+        self.assertIn("text", app.found())
+
     def test_no_update_while_copying(self):
         self.serve()
         app = engine.Engine()
