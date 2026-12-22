@@ -14,8 +14,9 @@ import sys
 import threading
 
 import shutil
+from pathlib import Path
 
-from payload import __version__, core, patterns, updater
+from payload import __version__, core, patterns, recognize, updater
 
 
 def size_text(n):
@@ -75,6 +76,7 @@ class Engine:
                               "marker": core.clean_marker(pick(marker, "marker")),
                               "card_names": pick(card_names, "card_names"),
                               "ignore_names": pick(ignore_names, "ignore_names"),
+                              "learned": old["learned"],
                               "check_updates": old["check_updates"] if check_updates is None
                               else bool(check_updates)})
         return {}
@@ -87,7 +89,8 @@ class Engine:
             raise core.PayloadError(f"{name}: {e}")
         return {"name": name, "next": max(1, int(device.get("next") or 1)), "pattern": pattern,
                 "skip": " ".join(str(device.get("skip", "")).split()),
-                "keep_folders": bool(device.get("keep_folders"))}
+                "keep_folders": bool(device.get("keep_folders")),
+                "recognise": " ".join(str(device.get("recognise", "")).split())}
 
     def found(self):
         """Describe the naming styles already on the drive, for the device editor."""
@@ -100,69 +103,116 @@ class Engine:
         return {"text": "Already on the drive: "
                         + ", ".join(f"{style} (up to {n})" for style, n in styles)}
 
-    def _device(self, config, name):
-        for device in config["devices"]:
-            if device["name"] == name:
-                return device
-        raise core.PayloadError("Choose which device this card came from.")
+    def _plan(self, config, source, device, folder, assign):
+        return core.plan_all(source, config["destination"], config["devices"], device or "",
+                             assign or {}, config["learned"], folder)
 
-    def preview(self, source, device, folder=""):
+    def preview(self, source, device="", folder="", assign=None):
         config = core.load_config()
-        info = core.preview(source, config["destination"], self._device(config, device),
-                            config["devices"], folder)
-        if not info["count"]:
+        if not config["devices"]:
+            raise core.PayloadError("Add a device in Settings first.")
+        flow = self._plan(config, source, device, folder, assign)
+        count = sum(f["count"] for f in flow["folders"])
+        info = {"flow": {k: flow[k] for k in ("groups", "folders", "left", "unassigned")},
+                "count": count, "bytes": sum(f["bytes"] for f in flow["folders"]),
+                "skipped": flow["left"], "ready": bool(count) and not flow["unassigned"]}
+        folders = flow["folders"]
+        info["folder"] = "; ".join(f["folder"] for f in folders)
+        info["to"] = "; ".join(f["to"] for f in folders)
+        info["from"] = folders[0]["from"] if folders else str(source)
+        info["why"] = folders[0]["why"] if len(folders) == 1 else ""
+        if not flow["files"]:
             info["text"] = "No footage found on this card."
+        elif flow["unassigned"]:
+            info["text"] = (f"{files_text(flow['unassigned'])} not recognised yet. "
+                            "Choose a device for them below, or pick a device above to send "
+                            "everything there.")
+        elif not count:
+            info["text"] = "Nothing is set to be copied."
         else:
-            they = "It" if info["count"] == 1 else "They"
+            they = "It" if count == 1 else "They"
             fate = (f"{they} will be deleted from the card once verified." if config["delete_after"]
                     else f"{they} will stay on the card.")
-            lines = [f"{files_text(info['count'])} ({size_text(info['bytes'])})",
-                     f"From: {info['from']}",
-                     f"To: {info['to']}",
-                     info["why"], fate]
-            if info["skipped"]:
-                lines.append(f"{files_text(info['skipped'])} of a skipped type will stay on the card.")
+            lines = [f"{files_text(count)} ({size_text(info['bytes'])})", f"From: {info['from']}"]
+            for f in folders:
+                where = f"To: {f['to']}"
+                lines.append(where if len(folders) == 1
+                             else f"{f['device']}: {files_text(f['count'])} to {f['to']}")
+            if info["why"]:
+                lines.append(info["why"])
+            lines.append(fate)
+            if flow["left"]:
+                lines.append(f"{files_text(flow['left'])} will stay on the card.")
             info["text"] = "\n".join(lines)
+        if not count:
+            info["ready"] = False
         return info
 
-    def start(self, source, device, folder=""):
+    def start(self, source, device="", folder="", assign=None):
         with self.lock:
             if self.busy():
                 raise core.PayloadError("A copy is already running.")
             if self.updating:
                 raise core.PayloadError("Payload is installing an update. Wait a moment.")
             config = core.load_config()
-            chosen = self._device(config, device)
+            flow = self._plan(config, source, device, folder, assign)
+            if flow["unassigned"]:
+                raise core.PayloadError("Some files are not assigned to a device yet.")
+            if not flow["folders"]:
+                raise core.PayloadError("No footage found on this card.")
             self.cancel_requested.clear()
             self.job = {"state": "running", "phase": "Starting", "done": 0, "total": 1, "file": ""}
             self.worker = threading.Thread(target=self._offload,
-                                           args=(source, config, chosen, folder))
+                                           args=(source, config, flow, folder))
             self.worker.start()
         return {}
 
-    def _offload(self, source, config, device, folder):
-        def progress(phase, done, total, name):
-            self.job = {"state": "running", "phase": phase, "done": done,
-                        "total": total or 1, "file": name}
+    def _offload(self, source, config, flow, folder):
+        names = {d["name"]: d for d in config["devices"]}
+        results, steps = [], len(flow["folders"])
+
         try:
-            result = core.offload(source, config["destination"], device, config["delete_after"],
-                                  progress, self.cancel_requested.is_set,
-                                  config["devices"], folder)
+            for step, batch in enumerate(flow["folders"], 1):
+                device = names[batch["device"]]
+
+                def progress(phase, done, total, name, step=step, device=device):
+                    where = f" ({device['name']}, {step} of {steps})" if steps > 1 else ""
+                    self.job = {"state": "running", "phase": phase + where, "done": done,
+                                "total": total or 1, "file": name}
+                result = core.offload(source, config["destination"], device, config["delete_after"],
+                                      progress, self.cancel_requested.is_set, config["devices"],
+                                      folder, only={Path(p) for p in batch["only"]})
+                results.append(result)
+                # Remember the number so it is not reused on a different external drive.
+                if result["number"] is not None:  # not a name typed by hand
+                    device["next"] = result["number"] + 1
+                keys = {g["key"] for g in flow["groups"] if g["device"] == device["name"]}
+                recognize.remember(config["learned"], device["name"], keys)
+                self._save_progress(config, result)
         except core.PayloadError as e:
-            self.job = {"state": "error", "message": str(e)}
+            text = str(e)
+            if results:
+                text = ("Finished " + "; ".join(r["folder"] for r in results) + " before this "
+                        "stopped. " + text)
+            self.job = {"state": "error", "message": text}
             return
         except Exception as e:  # card pulled, drive full, etc.
             self.job = {"state": "error",
                         "message": f"{e}. Check the card and the drive before trying again."}
             return
-        # Remember the number so it is not reused on a different external drive.
-        if result["number"] is not None:  # not a name typed by hand
-            device["next"] = result["number"] + 1
+        total = {"folder": ", ".join(r["folder"] for r in results),
+                 "number": results[0]["number"] if len(results) == 1 else None,
+                 "count": sum(r["count"] for r in results),
+                 "deleted": sum(r["deleted"] for r in results),
+                 "bytes": sum(r["bytes"] for r in results),
+                 "problems": [p for r in results for p in r["problems"]]}
+        self.job = {"state": "done", "result": total, "message": done_message(total)}
+
+    def _save_progress(self, config, result):
         try:
             core.save_config(config)
         except OSError as e:
             result["problems"].append(f"Could not save the folder number: {e}")
-        self.job = {"state": "done", "result": result, "message": done_message(result)}
 
     # ---------------------------------------------------------------- updates
 

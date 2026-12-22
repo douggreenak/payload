@@ -8,7 +8,9 @@ final class Model: ObservableObject {
     @Published var version = ""
     @Published var devices: [Device] = []
     @Published var volumes: [Volume] = []
-    @Published var device = ""
+    @Published var device = ""  // "" means: recognise each file
+    @Published var assign: [String: String] = [:]
+    @Published var flow: FlowInfo?
     @Published var source = ""
     @Published var destination = ""
     @Published var folder = ""
@@ -109,7 +111,7 @@ final class Model: ObservableObject {
                 volumes = state.volumes
                 if replugged {
                     let cards = volumes.filter(\.card)
-                    if !running && cards.count == 1 { source = cards[0].path; folder = "" }
+                    if !running && cards.count == 1 { source = cards[0].path; folder = ""; assign = [:] }
                     updatePreview()
                 }
             }
@@ -141,7 +143,7 @@ final class Model: ObservableObject {
             say(job.message ?? "", good: job.state == "done" && (job.result?.problems ?? []).isEmpty)
             Task {
                 if let state = try? await engine.send("state", as: EngineState.self) { take(state.config) }
-                if job.state == "done" { folder = "" }
+                if job.state == "done" { folder = ""; assign = [:] }
                 updatePreview()
             }
         }
@@ -157,7 +159,7 @@ final class Model: ObservableObject {
             "check_updates": checkUpdates,
             "devices": (list ?? devices).map {
                 ["name": $0.name, "next": $0.next, "pattern": $0.pattern, "skip": $0.skip,
-                 "keep_folders": $0.keep_folders] as [String: Any]
+                 "keep_folders": $0.keep_folders, "recognise": $0.recognise] as [String: Any]
             },
         ], as: Empty.self)
         take(try await engine.send("state", as: EngineState.self).config)
@@ -192,19 +194,21 @@ final class Model: ObservableObject {
             summary = "No devices yet. Open Settings and add one."
             return
         }
-        if device.isEmpty || source.isEmpty || destination.isEmpty {
-            summary = "Choose the device, the card and the drive."
+        if source.isEmpty || destination.isEmpty {
+            flow = nil
+            summary = "Choose the card and the drive."
             return
         }
         summary = "Reading the card…"
         Task {
             do {
-                let preview = try await engine.send("preview", ["source": source, "device": device, "folder": folder], as: Preview.self)
+                let preview = try await engine.send("preview", ["source": source, "device": device, "folder": folder, "assign": assign], as: Preview.self)
                 if mine != sequence { return }
                 summary = preview.text
-                ready = preview.count > 0
+                flow = preview.flow
+                ready = preview.ready
             } catch {
-                if mine == sequence { summary = error.localizedDescription }
+                if mine == sequence { summary = error.localizedDescription; flow = nil }
             }
         }
     }
@@ -214,7 +218,7 @@ final class Model: ObservableObject {
         ready = false
         Task {
             do {
-                _ = try await engine.send("start", ["source": source, "device": device, "folder": folder], as: Empty.self)
+                _ = try await engine.send("start", ["source": source, "device": device, "folder": folder, "assign": assign], as: Empty.self)
                 running = true  // so a very quick job still reports its result
                 await refresh()
             } catch {
@@ -226,6 +230,12 @@ final class Model: ObservableObject {
 
     func cancel() {
         Task { _ = try? await engine.send("cancel", as: Empty.self) }
+    }
+
+    func send(_ key: String, to name: String) {
+        if assign[key] == name { return }
+        assign[key] = name
+        updatePreview()
     }
 
     func chooseFolder(_ title: String) -> String? {

@@ -10,7 +10,8 @@ using System.Threading.Tasks;
 
 namespace Payload;
 
-public record Device(string name, int next, string pattern = "", string skip = "", bool keep_folders = false);
+public record Device(string name, int next, string pattern = "", string skip = "", bool keep_folders = false,
+                     string recognise = "");
 public record Config(string destination, bool delete_after, List<Device> devices,
                      string marker = " (INCOMPLETE)", string card_names = "", string ignore_names = "",
                      bool check_updates = true);
@@ -22,7 +23,10 @@ public record UpdateInfo(string state, int id, bool manual, string? version = nu
                          string? notes = null, string? message = null, double? done = null);
 public record EngineState(string version, Config config, List<Volume> volumes, Job job,
                           List<Device>? templates = null, UpdateInfo? update = null);
-public record Preview(string text, int count);
+public record FlowGroup(string key, string label, int count, double bytes, string? device, string how, string why);
+public record FlowFolder(string device, string folder, int count, double bytes, int skipped);
+public record FlowInfo(List<FlowGroup> groups, List<FlowFolder> folders, int left, int unassigned);
+public record Preview(string text, int count, bool ready, FlowInfo flow);
 public record Found(string text);
 
 public sealed class EngineException : Exception

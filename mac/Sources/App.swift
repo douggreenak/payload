@@ -8,12 +8,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 740),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "Payload"
         window.contentView = NSHostingView(rootView: ContentView(model: model))
-        window.setContentSize(NSSize(width: 520, height: 560))
+        window.setContentSize(NSSize(width: 660, height: 740))
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()

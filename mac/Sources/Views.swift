@@ -6,14 +6,14 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                Section("Where did this card come from?") {
+                Section("Which device recorded this card?") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 110))], spacing: 8) {
-                        ForEach(model.devices, id: \.name) { device in
+                        ForEach([""] + model.devices.map(\.name), id: \.self) { name in
                             Toggle(isOn: Binding(
-                                get: { model.device == device.name },
-                                set: { _ in model.device = device.name; model.folder = ""; model.updatePreview() })
+                                get: { model.device == name },
+                                set: { _ in model.device = name; model.folder = ""; model.assign = [:]; model.updatePreview() })
                             ) {
-                                Text(device.name).frame(maxWidth: .infinity)
+                                Text(name.isEmpty ? "Auto-detect" : name).frame(maxWidth: .infinity)
                             }
                             .toggleStyle(.button)
                             .controlSize(.large)
@@ -28,13 +28,18 @@ struct ContentView: View {
                         model.settingsChanged()
                     }
                 }
+                if let flow = model.flow, !flow.groups.isEmpty {
+                    Section("Where the files go") {
+                        FlowView(model: model, flow: flow)
+                    }
+                }
             }
             .formStyle(.grouped)
             .disabled(model.running)
 
             footer
         }
-        .frame(minWidth: 480, minHeight: 480)
+        .frame(minWidth: 560, minHeight: 520)
         .sheet(isPresented: $model.editing) { DeviceEditor(model: model) }
     }
 
@@ -154,6 +159,9 @@ struct DeviceEditor: View {
                                         TextField("Next number", value: $row.device.next, format: .number.grouping(.never))
                                             .frame(width: 80)
                                     }
+                                    field("Recognise") {
+                                        TextField("Recognise", text: $row.device.recognise, prompt: Text("e.g. DJI_* *.CR3"))
+                                    }
                                     field("Pattern") {
                                         TextField("Pattern", text: $row.device.pattern, prompt: Text("Follow the drive"))
                                     }
@@ -254,5 +262,110 @@ struct DeviceEditor: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+
+private let palette: [Color] = [
+    Color(red: 0.21, green: 0.52, blue: 0.89), Color(red: 0.90, green: 0.38, blue: 0.0),
+    Color(red: 0.15, green: 0.64, blue: 0.41), Color(red: 0.57, green: 0.25, blue: 0.67),
+    Color(red: 0.75, green: 0.11, blue: 0.16), Color(red: 0.11, green: 0.44, blue: 0.85),
+    Color(red: 0.53, green: 0.37, blue: 0.24), Color(red: 0.38, green: 0.21, blue: 0.51),
+]
+
+/// Which files go to which device, and which new folder each device gets.
+struct FlowView: View {
+    @ObservedObject var model: Model
+    let flow: FlowInfo
+    private let row: CGFloat = 64
+    private let gap: CGFloat = 10
+
+    private func colour(_ device: String?) -> Color {
+        guard let device, let i = model.devices.firstIndex(where: { $0.name == device }) else { return .gray }
+        return palette[i % palette.count]
+    }
+
+    private func sizeText(_ bytes: Double) -> String {
+        bytes >= 1e9 ? String(format: "%.1f GB", bytes / 1e9) : String(format: "%.1f MB", bytes / 1e6)
+    }
+
+    private func files(_ n: Int) -> String { n == 1 ? "1 file" : "\(n) files" }
+
+    private var showsStay: Bool { flow.groups.contains { $0.device == nil && $0.how == "skipped" } }
+
+    var body: some View {
+        let rows = max(flow.groups.count, flow.folders.count + (showsStay ? 1 : 0))
+        HStack(alignment: .top, spacing: 0) {
+            VStack(spacing: gap) { ForEach(flow.groups, id: \.key) { group($0) } }
+                .frame(maxWidth: .infinity)
+            Canvas { context, size in
+                for (i, g) in flow.groups.enumerated() {
+                    var target: Int?
+                    if let d = g.device { target = flow.folders.firstIndex { $0.device == d } }
+                    else if g.how == "skipped" { target = flow.folders.count }
+                    guard let j = target else { continue }
+                    let y1 = CGFloat(i) * (row + gap) + row / 2, y2 = CGFloat(j) * (row + gap) + row / 2
+                    var path = Path()
+                    path.move(to: CGPoint(x: 0, y: y1))
+                    path.addCurve(to: CGPoint(x: size.width, y: y2),
+                                  control1: CGPoint(x: size.width * 0.55, y: y1),
+                                  control2: CGPoint(x: size.width * 0.45, y: y2))
+                    let dashed = g.device == nil
+                    context.stroke(path, with: .color(dashed ? .gray : colour(g.device)),
+                                   style: StrokeStyle(lineWidth: 3, dash: dashed ? [6, 5] : []))
+                }
+            }
+            .frame(width: 44, height: CGFloat(rows) * (row + gap))
+            VStack(spacing: gap) {
+                ForEach(flow.folders, id: \.device) { f in
+                    node(colour(f.device), f.device, [
+                        "New folder: \(f.folder)",
+                        "\(files(f.count)) · \(sizeText(f.bytes))" + (f.skipped > 0 ? " · \(files(f.skipped)) stay on the card" : "")])
+                }
+                if showsStay { node(.gray, "Stays on the card", [files(flow.left)]) }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .disabled(model.running)
+    }
+
+    private func group(_ g: FlowGroup) -> some View {
+        let unassigned = g.device == nil && g.how != "skipped"
+        return node(unassigned ? .yellow : colour(g.device), g.label,
+                    ["\(files(g.count)) · \(sizeText(g.bytes))", g.why]) {
+            Picker("", selection: Binding(
+                get: { g.device ?? (g.how == "skipped" ? "\u{1}skip" : "") },
+                set: { if !$0.isEmpty { model.send(g.key, to: $0 == "\u{1}skip" ? "" : $0) } })
+            ) {
+                if unassigned { Text("Choose a device…").tag("") }
+                Text("Leave on card").tag("\u{1}skip")
+                ForEach(model.devices, id: \.name) { Text($0.name).tag($0.name) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+    }
+
+    private func node<Extra: View>(_ colour: Color, _ title: String, _ lines: [String],
+                                   @ViewBuilder extra: () -> Extra) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+                ForEach(lines, id: \.self) {
+                    Text($0).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            extra()
+        }
+        .padding(.horizontal, 10)
+        .frame(height: row)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+        .overlay(alignment: .leading) { colour.frame(width: 6) }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func node(_ colour: Color, _ title: String, _ lines: [String]) -> some View {
+        node(colour, title, lines) { EmptyView() }
     }
 }

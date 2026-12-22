@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from payload import patterns
+from payload import patterns, recognize
 
 CHUNK = 4 * 1024 * 1024
 MANIFEST = "payload-manifest.txt"
@@ -34,6 +34,7 @@ DEVICE_DEFAULTS = {
     "pattern": "",          # empty: follow whatever the external drive already does
     "skip": "",             # file types to leave on the card, e.g. "LRF THM"
     "keep_folders": False,  # keep the card's folders instead of one flat folder
+    "recognise": "",        # file names that always mean this device, e.g. "DJI_* *.LRF"
 }
 
 # Offered by "Add common devices"; a new install starts with none.
@@ -47,6 +48,7 @@ DEFAULT_CONFIG = {
     "card_names": "",          # drives whose name has one of these words are cards
     "ignore_names": "",        # drives whose name has one of these words are never listed
     "check_updates": True,     # look for a newer Payload when the app starts
+    "learned": {},             # {device: [file name styles]} remembered from offloads
 }
 
 
@@ -268,10 +270,13 @@ def plan_folder(destination, device, when, devices=(), override=""):
     return relative, number, why
 
 
-def plan(source, destination, device, devices=(), override=""):
-    """Everything an offload is about to do, without changing anything."""
+def plan(source, destination, device, devices=(), override="", only=None):
+    """Everything an offload is about to do, without changing anything.
+
+    only: a set of card paths; leave every other file alone.
+    """
     source, destination = check_paths(source, destination)
-    everything = scan(source)
+    everything = [f for f in scan(source) if only is None or f[0] in only]
     skipped = skip_types(device)
     files = [f for f in everything if f[0].suffix.lower() not in skipped]
     # Name folders by when the footage was shot, not when it was copied.
@@ -294,6 +299,59 @@ def preview(source, destination, device, devices=(), override=""):
     del info["source"]
     return {**info, "count": len(files), "bytes": sum(f[1] for f in files),
             "free": shutil.disk_usage(destination).free}
+
+
+def plan_all(source, destination, devices, device="", assign=None, learned=None, override=""):
+    """Sort a card into groups of like files, give each group a device, and plan one
+    new folder per device. Nothing is changed.
+
+    device  a device name that gets every file not sent elsewhere, or "" to recognise them
+    assign  {group key: device name, or "" to leave those files on the card}
+    """
+    assign = assign or {}
+    by_name = {d["name"]: d for d in devices}
+    if device and device not in by_name:
+        raise PayloadError("Choose which device this card came from.")
+    source, destination = check_paths(source, destination)
+    groups = {}
+    for f in scan(source):
+        group = groups.setdefault(recognize.key(f[0].name),
+                                  {"sample": f[0].name, "files": []})
+        group["files"].append(f)
+    guess = recognize.classify({k: g["sample"] for k, g in groups.items()}, devices,
+                               learned or {}, recognize.from_drive(destination, devices, MANIFEST))
+    shown, batches = [], {}
+    for k in sorted(groups, key=lambda k: (-len(groups[k]["files"]), k)):
+        g, found = groups[k], guess[k]
+        name, how, options = found["device"], found["how"], found["candidates"]
+        if k in assign:
+            name, how = assign[k] or None, "assigned" if assign[k] else "skipped"
+            if name and name not in by_name:
+                raise PayloadError(f"Unknown device: {name}")
+        elif device:
+            name, how = device, "chosen"
+        if name:
+            batches.setdefault(name, []).extend(g["files"])
+        shown.append({"key": k, "label": recognize.label(k), "count": len(g["files"]),
+                      "bytes": sum(f[1] for f in g["files"]), "device": name, "how": how,
+                      "candidates": options, "why": recognize.explain(how, name, options)})
+    if override and len(batches) > 1:
+        raise PayloadError("A folder name typed by you only works when all files go to one "
+                           "device. Clear the name, or send everything to one device.")
+    folders = []
+    for name, files in batches.items():
+        info = plan(source, destination, by_name[name], devices, override,
+                    only={f[0] for f in files})
+        folders.append({"device": name, "folder": info["folder"], "to": info["to"],
+                        "from": info["from"], "number": info["number"], "why": info["why"],
+                        "count": len(info["files"]), "bytes": sum(f[1] for f in info["files"]),
+                        "skipped": info["skipped"],
+                        "only": sorted(str(f[0]) for f in info["files"])})
+    # Files of a skipped type or sent nowhere stay on the card.
+    left = sum(g["count"] for g in shown) - sum(f["count"] for f in folders)
+    return {"groups": shown, "folders": folders, "left": left,
+            "unassigned": sum(g["count"] for g in shown if not g["device"] and g["how"] != "skipped"),
+            "files": sum(g["count"] for g in shown)}
 
 
 # ---------------------------------------------------------------- copying
@@ -410,12 +468,12 @@ def _sync_dir(path):
 
 def offload(source, destination, device, delete_after=True,
             progress=lambda phase, done, total, name: None,
-            cancelled=lambda: False, devices=(), folder=""):
+            cancelled=lambda: False, devices=(), folder="", only=None):
     """Copy a card into a new numbered folder, verify, then clear the card.
 
     Nothing is deleted unless every file was copied and verified.
     """
-    info = plan(source, destination, device, devices, folder)
+    info = plan(source, destination, device, devices, folder, only)
     source, destination, files = info["source"], info["destination"], info["files"]
     if not files:
         raise PayloadError("No footage found on this card.")

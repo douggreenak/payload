@@ -19,7 +19,29 @@ app on each system. Copying is fully offline; the only network use is an optiona
 |---|---|---|
 | ![macOS, offload finished](docs/screenshots/macos-done.png) | ![Windows, offload finished](docs/screenshots/windows-done.png) | ![Linux, offload finished](docs/screenshots/linux-done.png) |
 
-### Settings
+### Which device recorded a file
+
+A card can hold files from several devices. Payload sorts them into groups by
+how they are named and what type they are. `DJI_0042.MP4` and `DJI_0043.MP4`
+are one group (`DJI_####.MP4`); `IMG_1234.CR3` is another. Each group goes to the
+device that has recorded files like it before, and every device gets its own
+next-numbered folder. A card with a Mini 2 and a Canon on it becomes
+`DJI Mini 2 13` and `Canon 8` in one offload.
+
+It learns from three places, strongest first:
+
+1. Rules you write for a device (Settings → the device → **Always recognise files named**, for example `DJI_* *.LRF`).
+2. Earlier offloads: every offload teaches it which device a group belongs to.
+3. The files already in each device's folders on the external drive, so it can
+   recognise your devices the first time it sees the drive.
+
+When it can't tell (a new kind of file, or two devices that name files alike,
+such as a plane and an FPV drone that both use an O4 Pro) it leaves the group
+unassigned and asks you to choose. Nothing copies until every group is either
+assigned or set to **Leave on card**. A guess based only on file type is
+labelled as a guess.
+
+## Settings
 
 | macOS | Windows | Linux |
 |---|---|---|
@@ -53,11 +75,11 @@ asks whether Payload may access removable volumes, choose **Allow**.
 
 ## Use
 
-1. Click the device the card came from.
+1. Leave **Auto-detect** on and Payload works out which device recorded each file, or click a device to send everything to it.
 2. Insert the card. If it is the only card detected, it is selected for you.
 3. Check the card and the external drive. They are found automatically; use **Settings** for any other folder (remembered next time).
 4. Check the summary: it shows the full path being copied **from** and **to**.
-5. Click **Offload**. When it says Done, eject the card.
+5. Look at **Where the files go**: each group of like files, the device it goes to and the new folder that device gets. Change any group with its drop-down. Then click **Offload**. When it says Done, eject the card.
 
 ## Settings
 

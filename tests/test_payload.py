@@ -306,6 +306,98 @@ class FlexibleTests(Base):
                          (" (x)", "eos", "backup"))
 
 
+class RecogniseTests(Base):
+    DEVICES = [{"name": "DJI Mini 2", "next": 1}, {"name": "Canon", "next": 1},
+               {"name": "FPV Drone", "next": 1}]
+
+    def setUp(self):
+        super().setUp()
+        self.app = engine.Engine()
+        self.app.save(str(self.drive), True, self.DEVICES)
+        for folder, names in (("DJI Mini 2 4", ["DJI_0001.MP4", "DJI_0002.JPG"]),
+                              ("Canon 7", ["IMG_0101.CR3", "MVI_0102.MP4"])):
+            (self.drive / folder).mkdir()
+            for name in names:
+                (self.drive / folder / name).write_bytes(b"x")
+
+    def put_all(self, *names):
+        for name in names:
+            self.put(f"DCIM/100X/{name}")
+
+    def test_splits_a_mixed_card_by_how_files_are_named(self):
+        self.put_all("DJI_0050.MP4", "DJI_0051.MP4", "IMG_0200.CR3")
+        info = self.app.preview(str(self.card))
+        self.assertTrue(info["ready"])
+        where = {f["device"]: f["folder"] for f in info["flow"]["folders"]}
+        self.assertEqual(where, {"DJI Mini 2": "DJI Mini 2 5", "Canon": "Canon 8"})
+        self.app.start(str(self.card))
+        self.app.worker.join()
+        self.assertEqual(self.app.job["state"], "done", self.app.job)
+        self.assertTrue((self.drive / "DJI Mini 2 5/DJI_0050.MP4").exists())
+        self.assertTrue((self.drive / "Canon 8/IMG_0200.CR3").exists())
+        self.assertEqual([p for p in self.card.rglob("*") if p.is_file()], [])
+
+    def test_unknown_files_wait_for_a_choice(self):
+        self.put_all("GOPR0001.MP4")
+        info = self.app.preview(str(self.card))
+        self.assertFalse(info["ready"])
+        self.assertEqual(info["flow"]["unassigned"], 1)
+        with self.assertRaises(core.PayloadError):
+            self.app.start(str(self.card))
+        key = info["flow"]["groups"][0]["key"]
+        info = self.app.preview(str(self.card), assign={key: "Canon"})
+        self.assertTrue(info["ready"])
+        self.assertEqual(info["flow"]["folders"][0]["device"], "Canon")
+
+    def test_choosing_a_device_sends_everything_there(self):
+        self.put_all("DJI_0050.MP4", "IMG_0200.CR3")
+        info = self.app.preview(str(self.card), "Canon")
+        self.assertEqual([f["device"] for f in info["flow"]["folders"]], ["Canon"])
+        self.assertEqual(info["count"], 2)
+
+    def test_two_devices_that_name_files_alike_are_ambiguous(self):
+        for name in ("FPV Drone 1", "DJI Mini 2 9"):
+            (self.drive / name).mkdir()
+            (self.drive / name / "DJI_20260101120000_0001_D.MP4").write_bytes(b"x")
+        self.put_all("DJI_20260301120000_0007_D.MP4")
+        info = self.app.preview(str(self.card))
+        group = info["flow"]["groups"][0]
+        self.assertEqual((group["device"], group["how"]), (None, "ambiguous"))
+        self.assertEqual(group["candidates"], ["DJI Mini 2", "FPV Drone"])
+        self.assertFalse(info["ready"])
+
+    def test_your_rule_beats_everything(self):
+        self.app.save(str(self.drive), True, [{"name": "DJI Mini 2", "recognise": "GOPR*"},
+                                              {"name": "Canon"}])
+        self.put_all("GOPR0001.MP4")
+        group = self.app.preview(str(self.card))["flow"]["groups"][0]
+        self.assertEqual((group["device"], group["how"]), ("DJI Mini 2", "rule"))
+
+    def test_leaving_a_group_on_the_card(self):
+        self.put_all("DJI_0050.MP4", "IMG_0200.CR3")
+        keys = {g["label"]: g["key"] for g in self.app.preview(str(self.card))["flow"]["groups"]}
+        info = self.app.preview(str(self.card), assign={keys["IMG_####.CR3"]: ""})
+        self.assertEqual((info["count"], info["skipped"]), (1, 1))
+        self.app.start(str(self.card), assign={keys["IMG_####.CR3"]: ""})
+        self.app.worker.join()
+        self.assertTrue((self.card / "DCIM/100X/IMG_0200.CR3").exists())
+
+    def test_remembers_what_you_taught_it(self):
+        self.put_all("GOPR0001.MP4")
+        key = self.app.preview(str(self.card))["flow"]["groups"][0]["key"]
+        self.app.start(str(self.card), "Canon")
+        self.app.worker.join()
+        self.assertIn(key, core.load_config()["learned"]["Canon"])
+        self.put_all("GOPR0002.MP4")
+        group = self.app.preview(str(self.card))["flow"]["groups"][0]
+        self.assertEqual((group["device"], group["how"]), ("Canon", "learned"))
+
+    def test_typed_name_needs_one_device(self):
+        self.put_all("DJI_0050.MP4", "IMG_0200.CR3")
+        with self.assertRaises(core.PayloadError):
+            self.app.preview(str(self.card), folder="My trip")
+
+
 class UpdateTests(Base):
     """The update check against a local web server standing in for GitHub."""
 

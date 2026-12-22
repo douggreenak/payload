@@ -7,6 +7,7 @@ struct Device: Codable, Equatable {
     var pattern: String
     var skip: String
     var keep_folders: Bool
+    var recognise: String = ""
 }
 
 struct Config: Codable {
@@ -58,9 +59,36 @@ struct EngineState: Codable {
     var update: UpdateInfo
 }
 
+struct FlowGroup: Codable, Equatable {
+    var key: String
+    var label: String
+    var count: Int
+    var bytes: Double
+    var device: String?
+    var how: String
+    var why: String
+}
+
+struct FlowFolder: Codable, Equatable {
+    var device: String
+    var folder: String
+    var count: Int
+    var bytes: Double
+    var skipped: Int
+}
+
+struct FlowInfo: Codable, Equatable {
+    var groups: [FlowGroup]
+    var folders: [FlowFolder]
+    var left: Int
+    var unassigned: Int
+}
+
 struct Preview: Codable {
     var text: String
     var count: Int
+    var ready: Bool
+    var flow: FlowInfo
 }
 
 struct Found: Codable {

@@ -10,12 +10,13 @@
                     <Button x:Name="SettingsButton" Content="Settings" HorizontalAlignment="Right" Click="OpenSettings" />
                 </Grid>
 
-                <TextBlock Text="Where did this card come from?" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                <TextBlock Text="Which device recorded this card?" Style="{StaticResource BodyStrongTextBlockStyle}" />
                 <Grid x:Name="DeviceGrid" ColumnSpacing="8" RowSpacing="8" />
 
                 <ComboBox x:Name="CardBox" Header="SD card" HorizontalAlignment="Stretch" SelectionChanged="CardPicked" />
                 <ComboBox x:Name="DriveBox" Header="External drive" HorizontalAlignment="Stretch" SelectionChanged="DrivePicked" />
 
+                <StackPanel x:Name="FlowHost" Visibility="Collapsed" Spacing="8" Margin="0,8,0,0" />
                 <TextBlock x:Name="Summary" IsTextSelectionEnabled="True" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,8,0,0" />
                 <Button x:Name="OffloadButton" Content="Offload" HorizontalAlignment="Stretch" Height="44"
                         Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="Offload" />

@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory() as work:
             window = app.window
             if "device" not in seen:
                 if window.config and window.card.path == str(card.path):
-                    window.device_box.get_first_child().get_child().set_active(True)
+                    window.device_box.get_first_child().get_next_sibling().get_child().set_active(True)
                     seen["device"] = True
             elif "started" not in seen:
                 if window.go.get_sensitive():

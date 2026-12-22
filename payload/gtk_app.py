@@ -7,7 +7,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gsk, Gtk, Pango  # noqa: E402
 
 from payload import __version__, core  # noqa: E402
 from payload.engine import Engine  # noqa: E402
@@ -77,15 +77,152 @@ def choose_folder(window, title, done):
     Gtk.FileDialog(title=title).select_folder(window, None, picked)
 
 
+PALETTE = ["#3584e4", "#e66100", "#26a269", "#9141ac", "#c01c28", "#1c71d8", "#865e3c", "#613583"]
+ROW, GAP = 64, 10
+
+
+def size_text(n):
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB"
+
+
+def files_text(n):
+    return "1 file" if n == 1 else f"{n} files"
+
+
+class Lines(Gtk.Widget):
+    """The curves joining each group of files to the folder it is going to."""
+
+    def __init__(self):
+        super().__init__(hexpand=False)
+        self.set_size_request(70, -1)
+        self.links = []  # (left row, right row, colour, solid)
+
+    def set_links(self, links):
+        self.links = links
+        self.queue_draw()
+
+    def do_snapshot(self, snapshot):
+        if not hasattr(Gsk, "PathBuilder"):
+            return  # GTK older than 4.14 has no curves; the boxes still say it all
+        width = self.get_width()
+        for left, right, colour, solid in self.links:
+            y1, y2 = left * (ROW + GAP) + ROW / 2, right * (ROW + GAP) + ROW / 2
+            builder = Gsk.PathBuilder.new()
+            builder.move_to(0, y1)
+            builder.cubic_to(width * 0.55, y1, width * 0.45, y2, width, y2)
+            stroke = Gsk.Stroke.new(3.0)
+            if not solid:
+                stroke.set_dash([6.0, 5.0])
+            rgba = Gdk.RGBA()
+            rgba.parse(colour)
+            snapshot.append_stroke(builder.to_path(), stroke, rgba)
+
+
+class Flow(Gtk.Box):
+    """Shows which files go to which device, and which new folder each device gets."""
+
+    def __init__(self, on_assign):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False)
+        self.on_assign = on_assign
+        self.append(Gtk.Label(label="Where the files go", xalign=0, css_classes=["heading"]))
+        body = Gtk.Box(spacing=0)
+        self.left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP, hexpand=True,
+                            homogeneous=False)
+        self.lines = Lines()
+        self.right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP, hexpand=True)
+        for column in (self.left, self.lines, self.right):
+            body.append(column)
+        self.append(body)
+        self.provider = Gtk.CssProvider()
+        self.provider.load_from_string("\n".join(
+            f".flow-{i} {{ border-left: 6px solid {c}; }}" for i, c in enumerate(PALETTE))
+            + ".flow-none { border-left: 6px solid alpha(currentColor, 0.3); }"
+            + ".flow-warn { border-left: 6px solid #e5a50a; }")
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.provider,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    @staticmethod
+    def _clear(box):
+        while child := box.get_first_child():
+            box.remove(child)
+
+    def _node(self, style, title, lines, extra=None):
+        card = Gtk.Box(spacing=8, css_classes=["card", style], height_request=ROW,
+                       margin_top=0, valign=Gtk.Align.START)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True,
+                       valign=Gtk.Align.CENTER, margin_start=10, margin_end=6)
+        head = Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE,
+                         css_classes=["heading"])
+        text.append(head)
+        for line in lines:
+            text.append(Gtk.Label(label=line, xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                                  css_classes=["caption", "dim-label"]))
+        card.append(text)
+        if extra:
+            extra.set_margin_end(8)
+            card.append(extra)
+        return card
+
+    def show(self, flow, names, enabled=True):
+        for box in (self.left, self.right):
+            self._clear(box)
+        self.last = flow
+        groups, folders = flow["groups"], flow["folders"]
+        self.set_visible(bool(groups))
+        colour = {n: i % len(PALETTE) for i, n in enumerate(names)}
+        row_of = {f["device"]: i for i, f in enumerate(folders)}
+        has_left = flow["left"] > 0
+        links = []
+        for i, g in enumerate(groups):
+            options = ["Leave on card"] + names
+            if not g["device"] and g["how"] != "skipped":
+                options = ["Choose a device…"] + options
+            if g["device"]:
+                chosen = options.index(g["device"])
+            else:
+                chosen = options.index("Leave on card") if g["how"] == "skipped" else 0
+            drop = Gtk.DropDown.new_from_strings(options)
+            drop.set_selected(chosen)
+            drop.set_valign(Gtk.Align.CENTER)
+            drop.set_sensitive(enabled)
+            drop.connect("notify::selected", self._picked, g["key"], options)
+            style = ("flow-warn" if not g["device"] and g["how"] != "skipped"
+                     else "flow-none" if not g["device"] else f"flow-{colour[g['device']]}")
+            self.left.append(self._node(
+                style, g["label"], [f"{files_text(g['count'])} · {size_text(g['bytes'])}", g["why"]],
+                drop))
+            if g["device"] in row_of:
+                links.append((i, row_of[g["device"]], PALETTE[colour[g["device"]]], True))
+            elif g["how"] == "skipped":
+                links.append((i, len(folders), "#9a9996", False))
+        for f in folders:
+            more = f" · {files_text(f['skipped'])} stay on the card" if f["skipped"] else ""
+            self.right.append(self._node(
+                f"flow-{colour[f['device']]}", f["device"],
+                [f"New folder: {f['folder']}", f"{files_text(f['count'])} · {size_text(f['bytes'])}{more}"]))
+        if has_left and any(g["how"] == "skipped" for g in groups):
+            self.right.append(self._node("flow-none", "Stays on the card",
+                                         [f"{files_text(flow['left'])}"]))
+        self.lines.set_links(links)
+        self.lines.set_size_request(70, max(len(groups), len(folders) + 1) * (ROW + GAP))
+
+    def _picked(self, drop, _, key, options):
+        choice = options[drop.get_selected()]
+        if choice == "Choose a device…":
+            return
+        self.on_assign(key, "" if choice == "Leave on card" else choice)
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Payload", default_width=620, default_height=640)
         self.engine = Engine()
-        self.device = None
+        self.device = ""
         self.config = None
         self.volumes = []
         self.running = False
         self.delete_after = True
+        self.assign = {}  # file group -> device ("" = leave on card), chosen by the user
         self.folder_name = ""  # a name typed in Settings, for the next offload only
         self.ready = False
         self.sequence = 0
@@ -108,7 +245,7 @@ class Window(Adw.ApplicationWindow):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=18,
                        margin_bottom=18, margin_start=12, margin_end=12)
 
-        devices = Adw.PreferencesGroup(title="Where did this card come from?")
+        devices = Adw.PreferencesGroup(title="Which device recorded this card?")
         self.device_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8,
                                       row_spacing=8, homogeneous=True, max_children_per_line=4,
                                       min_children_per_line=2)
@@ -122,6 +259,8 @@ class Window(Adw.ApplicationWindow):
         self.places.add(self.drive.combo)
         page.append(self.places)
 
+        self.flow = Flow(self._assigned)
+        page.append(self.flow)
         self.summary = self._label()
         self.summary.set_selectable(True)
         self.summary.set_focusable(False)
@@ -166,10 +305,10 @@ class Window(Adw.ApplicationWindow):
         self.device_box.remove_all()
         names = [d["name"] for d in self.config["devices"]]
         if self.device not in names:
-            self.device = None
+            self.device = ""
         group = None
-        for name in names:
-            button = Gtk.ToggleButton(label=name, active=name == self.device)
+        for name in ["", *names]:
+            button = Gtk.ToggleButton(label=name or "Auto-detect", active=name == self.device)
             if group:
                 button.set_group(group)
             group = group or button
@@ -180,6 +319,12 @@ class Window(Adw.ApplicationWindow):
         if button.get_active():
             self.device = name
             self.folder_name = ""
+            self.assign = {}
+            self.refresh_preview()
+
+    def _assigned(self, key, device):
+        if self.assign.get(key) != device:
+            self.assign[key] = device
             self.refresh_preview()
 
     # ---------------------------------------------------------------- state
@@ -218,6 +363,7 @@ class Window(Adw.ApplicationWindow):
                 if not self.running and len(cards) == 1:
                     self.card.show(cards[0])
                     self.folder_name = ""
+                    self.assign = {}
                 self.refresh_preview()
         self.show_job(state["job"])
         self.show_update(state["update"])
@@ -260,7 +406,7 @@ class Window(Adw.ApplicationWindow):
         was, self.running = self.running, job["state"] == "running"
         self.job_box.set_visible(self.running)
         self.go.set_visible(not self.running)
-        for widget in (self.device_box, self.places, self.edit_button):
+        for widget in (self.device_box, self.places, self.edit_button, self.flow):
             widget.set_sensitive(not self.running)
         if self.running:
             self.summary.set_text("Do not unplug the card or the drive.")
@@ -274,6 +420,7 @@ class Window(Adw.ApplicationWindow):
             self.config = core.load_config()
             if job["state"] == "done":
                 self.folder_name = ""
+                self.assign = {}
             self.refresh_preview()
 
     def settings_changed(self):
@@ -297,26 +444,33 @@ class Window(Adw.ApplicationWindow):
         if self.config and not self.config["devices"]:
             self.summary.set_text("No devices yet. Open Settings and add one.")
             return
-        if not (self.config and self.device and self.card.path and self.config["destination"]):
-            self.summary.set_text("Choose the device, the card and the drive.")
+        if not (self.config and self.card.path and self.config["destination"]):
+            self.flow.set_visible(False)
+            self.summary.set_text("Choose the card and the drive.")
             return
         self.summary.set_text("Reading the card…")
         source, device, folder = self.card.path, self.device, self.folder_name
+        assign = dict(self.assign)
+        names = [d["name"] for d in self.config["devices"]]
 
         def show(info, error):
             if mine != self.sequence:
                 return
             self.summary.set_text(error or info["text"])
-            self.ready = bool(info and info["count"])
+            self.ready = bool(info and info["ready"])
             self.go.set_sensitive(self.ready)
-        in_background(lambda: self.engine.preview(source, device, folder), show)
+            if info:
+                self.flow.show(info["flow"], names)
+            else:
+                self.flow.set_visible(False)
+        in_background(lambda: self.engine.preview(source, device, folder, assign), show)
 
     def offload(self):
         if not self.ready:
             return
         self.go.set_sensitive(False)
         try:
-            self.engine.start(self.card.path, self.device, self.folder_name)
+            self.engine.start(self.card.path, self.device, self.folder_name, dict(self.assign))
         except core.PayloadError as e:
             self.say(str(e), "error")
             return
@@ -422,15 +576,17 @@ class Window(Adw.ApplicationWindow):
                                    text=device["pattern"])
             skip = Adw.EntryRow(title="File types to leave on the card, e.g. LRF THM",
                                 text=device["skip"])
+            recognise = Adw.EntryRow(title="Always recognise files named, e.g. DJI_* *.CR3",
+                                     text=device["recognise"])
             keep = Adw.SwitchRow(title="Keep the card's folder layout", active=device["keep_folders"])
-            for child in (name, number, pattern, skip, keep):
+            for child in (name, number, recognise, pattern, skip, keep):
                 row.add_row(child)
 
             def retitle(*_):
                 row.set_title(GLib.markup_escape_text(name.get_text() or "New device"))
             name.connect("changed", retitle)
             retitle()
-            item = (name, number, pattern, skip, keep)
+            item = (name, number, pattern, skip, keep, recognise)
             remove = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER,
                                 tooltip_text="Remove device")
             remove.add_css_class("flat")
@@ -462,8 +618,8 @@ class Window(Adw.ApplicationWindow):
         def commit(_):
             devices = [{"name": name.get_text(), "next": int(number.get_value()),
                         "pattern": pattern.get_text(), "skip": skip.get_text(),
-                        "keep_folders": keep.get_active()}
-                       for name, number, pattern, skip, keep in rows]
+                        "keep_folders": keep.get_active(), "recognise": recognise.get_text()}
+                       for name, number, pattern, skip, keep, recognise in rows]
             try:
                 self.engine.save(chosen["drive"], delete.get_active(), devices,
                                  marker.get_text(), card_names.get_text(), ignore_names.get_text(),

@@ -29,6 +29,7 @@ public sealed partial class MainWindow : Window
     private bool loading = true, filling, running, ready, closing;
     private int sequence;
     private string folder = ""; // typed in Settings, for the next offload only
+    private readonly Dictionary<string, string> assign = new(); // file group -> device ("" = leave on card)
     private readonly List<string> cardPaths = new(), drivePaths = new();
 
     [DllImport("user32.dll")]
@@ -43,7 +44,7 @@ public sealed partial class MainWindow : Window
         double scale = GetDpiForWindow(Handle) / 96.0;
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         AppWindow.Resize(new Windows.Graphics.SizeInt32(
-            (int)Math.Min(640 * scale, area.Width), (int)Math.Min(720 * scale, area.Height)));
+            (int)Math.Min(640 * scale, area.Width), (int)Math.Min(920 * scale, area.Height)));
         AppWindow.Move(new Windows.Graphics.PointInt32(area.X + 40, area.Y));
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "icon.ico"));
         AppWindow.Closing += OnClosing;
@@ -88,6 +89,7 @@ public sealed partial class MainWindow : Window
             {
                 SetSource(cards[0].path);
                 ClearFolder();
+                assign.Clear();
             }
             FillBoxes();
             if (replugged) _ = UpdatePreview();
@@ -165,27 +167,30 @@ public sealed partial class MainWindow : Window
 
     private void DrawDevices()
     {
-        if (!config.devices.Any(d => d.name == device)) device = "";
+        if (device != "" && !config.devices.Any(d => d.name == device)) device = "";
         DeviceGrid.Children.Clear();
         DeviceGrid.ColumnDefinitions.Clear();
         DeviceGrid.RowDefinitions.Clear();
         for (int i = 0; i < 4; i++) DeviceGrid.ColumnDefinitions.Add(new ColumnDefinition());
-        for (int i = 0; i < config.devices.Count; i++)
+        var names = new List<string> { "" };
+        names.AddRange(config.devices.Select(d => d.name));
+        for (int i = 0; i < names.Count; i++)
         {
             if (i % 4 == 0) DeviceGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var name = config.devices[i].name;
+            var name = names[i];
             var button = new ToggleButton
             {
-                Content = name,
+                Content = name == "" ? "Auto-detect" : name,
                 IsChecked = name == device,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Height = 40,
             };
-            AutomationProperties.SetAutomationId(button, "Device" + i);
+            AutomationProperties.SetAutomationId(button, name == "" ? "DeviceAuto" : "Device" + (i - 1));
             button.Checked += (sender, e) =>
             {
                 device = name;
                 ClearFolder();
+                assign.Clear();
                 foreach (var other in DeviceGrid.Children.OfType<ToggleButton>())
                     if (other != sender) other.IsChecked = false;
                 _ = UpdatePreview();
@@ -199,6 +204,129 @@ public sealed partial class MainWindow : Window
     }
 
     private void ClearFolder() => folder = "";
+
+    private static readonly Windows.UI.Color[] Palette =
+    {
+        ColorHelper.FromArgb(255, 53, 132, 228), ColorHelper.FromArgb(255, 230, 97, 0),
+        ColorHelper.FromArgb(255, 38, 162, 105), ColorHelper.FromArgb(255, 145, 65, 172),
+        ColorHelper.FromArgb(255, 192, 28, 40), ColorHelper.FromArgb(255, 28, 113, 216),
+        ColorHelper.FromArgb(255, 134, 94, 60), ColorHelper.FromArgb(255, 97, 53, 131),
+    };
+
+    private Brush Accent(string? deviceName, bool warn = false)
+    {
+        if (warn) return new SolidColorBrush(Colors.Goldenrod);
+        int i = config.devices.FindIndex(d => d.name == deviceName);
+        return new SolidColorBrush(i < 0 ? Colors.Gray : Palette[i % Palette.Length]);
+    }
+
+    private static string SizeText(double bytes) => bytes >= 1e9 ? $"{bytes / 1e9:0.0} GB" : $"{bytes / 1e6:0.0} MB";
+    private static string FilesText(int n) => n == 1 ? "1 file" : $"{n} files";
+
+    private static Border Node(Brush accent, string title, IEnumerable<string> lines, FrameworkElement? extra = null)
+    {
+        var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+        texts.Children.Add(new TextBlock { Text = title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        foreach (var line in lines)
+            texts.Children.Add(new TextBlock { Text = line, Opacity = 0.7, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.Children.Add(texts);
+        if (extra != null)
+        {
+            extra.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(extra, 1);
+            grid.Children.Add(extra);
+        }
+        return new Border
+        {
+            Height = 64,
+            CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(ColorHelper.FromArgb(24, 128, 128, 128)),
+            BorderBrush = accent,
+            BorderThickness = new Thickness(6, 0, 0, 0),
+            Padding = new Thickness(10, 0, 8, 0),
+            Child = grid,
+        };
+    }
+
+    // Which files go to which device, and which new folder each device gets.
+    private void ShowFlow(FlowInfo flow)
+    {
+        FlowHost.Children.Clear();
+        FlowHost.Visibility = flow.groups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (flow.groups.Count == 0) return;
+        const double row = 64, gap = 10;
+        bool showsStay = flow.groups.Any(g => g.device == null && g.how == "skipped");
+        int rows = Math.Max(flow.groups.Count, flow.folders.Count + (showsStay ? 1 : 0));
+        var left = new StackPanel { Spacing = gap };
+        var right = new StackPanel { Spacing = gap };
+        var canvas = new Canvas { Width = 60, Height = rows * (row + gap) };
+
+        for (int i = 0; i < flow.groups.Count; i++)
+        {
+            var g = flow.groups[i];
+            bool unassigned = g.device == null && g.how != "skipped";
+            var options = new List<string>();
+            if (unassigned) options.Add("Choose a device…");
+            options.Add("Leave on card");
+            options.AddRange(config.devices.Select(d => d.name));
+            var drop = new ComboBox { ItemsSource = options, MinWidth = 130 };
+            drop.SelectedIndex = options.IndexOf(g.device ?? (g.how == "skipped" ? "Leave on card" : "Choose a device…"));
+            drop.SelectionChanged += (_, _) =>
+            {
+                if (drop.SelectedItem is not string pick || pick == "Choose a device…") return;
+                string value = pick == "Leave on card" ? "" : pick;
+                if (assign.TryGetValue(g.key, out var old) && old == value) return;
+                assign[g.key] = value;
+                _ = UpdatePreview();
+            };
+            left.Children.Add(Node(Accent(g.device, unassigned), g.label,
+                new[] { $"{FilesText(g.count)} · {SizeText(g.bytes)}", g.why }, drop));
+
+            int target = g.device != null ? flow.folders.FindIndex(f => f.device == g.device)
+                         : g.how == "skipped" ? flow.folders.Count : -1;
+            if (target < 0) continue;
+            double y1 = i * (row + gap) + row / 2, y2 = target * (row + gap) + row / 2;
+            var figure = new PathFigure { StartPoint = new Windows.Foundation.Point(0, y1) };
+            figure.Segments.Add(new BezierSegment
+            {
+                Point1 = new Windows.Foundation.Point(33, y1),
+                Point2 = new Windows.Foundation.Point(27, y2),
+                Point3 = new Windows.Foundation.Point(60, y2),
+            });
+            var geometry = new PathGeometry();
+            geometry.Figures.Add(figure);
+            var line = new Microsoft.UI.Xaml.Shapes.Path
+            {
+                Data = geometry,
+                Stroke = g.device != null ? Accent(g.device) : new SolidColorBrush(Colors.Gray),
+                StrokeThickness = 3,
+            };
+            if (g.device == null) line.StrokeDashArray = new DoubleCollection { 2, 2 };
+            canvas.Children.Add(line);
+        }
+        foreach (var f in flow.folders)
+        {
+            string more = f.skipped > 0 ? $" · {FilesText(f.skipped)} stay on the card" : "";
+            right.Children.Add(Node(Accent(f.device), f.device,
+                new[] { "New folder: " + f.folder, $"{FilesText(f.count)} · {SizeText(f.bytes)}{more}" }));
+        }
+        if (showsStay) right.Children.Add(Node(new SolidColorBrush(Colors.Gray), "Stays on the card", new[] { FilesText(flow.left) }));
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(canvas, 1);
+        Grid.SetColumn(right, 2);
+        grid.Children.Add(left);
+        grid.Children.Add(canvas);
+        grid.Children.Add(right);
+        FlowHost.Children.Add(new TextBlock { Text = "Where the files go", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+        FlowHost.Children.Add(grid);
+    }
 
     private void SetSource(string path) => source = path;
 
@@ -267,19 +395,21 @@ public sealed partial class MainWindow : Window
             Summary.Text = "No devices yet. Open Settings and add one.";
             return;
         }
-        if (device == "" || source == "" || config.destination == "")
+        if (source == "" || config.destination == "")
         {
-            Summary.Text = "Choose the device, the card and the drive.";
+            FlowHost.Visibility = Visibility.Collapsed;
+            Summary.Text = "Choose the card and the drive.";
             return;
         }
         Summary.Text = "Reading the card…";
         try
         {
             var preview = await engine.Send<Preview>("preview",
-                new() { ["source"] = source, ["device"] = device, ["folder"] = folder });
+                new() { ["source"] = source, ["device"] = device, ["folder"] = folder, ["assign"] = new Dictionary<string, string>(assign) });
             if (mine != sequence) return;
             Summary.Text = preview.text;
-            ready = preview.count > 0;
+            ShowFlow(preview.flow);
+            ready = preview.ready;
             OffloadButton.IsEnabled = ready;
         }
         catch (EngineException e)
@@ -299,6 +429,7 @@ public sealed partial class MainWindow : Window
         bool was = running;
         running = job.state == "running";
         JobPanel.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        FlowHost.IsHitTestVisible = !running;
         OffloadButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
         foreach (var control in new Control[] { CardBox, DriveBox, SettingsButton }
                      .Concat(DeviceGrid.Children.OfType<Control>()))
@@ -313,7 +444,7 @@ public sealed partial class MainWindow : Window
         else if (was)
         {
             Say(job.message ?? "", job.state == "done" && (job.result?.problems.Count ?? 0) == 0);
-            if (job.state == "done") ClearFolder();
+            if (job.state == "done") { ClearFolder(); assign.Clear(); }
             _ = Reload();
         }
     }
@@ -330,7 +461,7 @@ public sealed partial class MainWindow : Window
         OffloadButton.IsEnabled = false;
         try
         {
-            await engine.Send("start", new() { ["source"] = source, ["device"] = device, ["folder"] = folder });
+            await engine.Send("start", new() { ["source"] = source, ["device"] = device, ["folder"] = folder, ["assign"] = new Dictionary<string, string>(assign) });
             running = true; // so a very quick job still reports its result
             ShowJob((await engine.Send<EngineState>("state")).job);
         }
@@ -382,10 +513,11 @@ public sealed partial class MainWindow : Window
             var next = new NumberBox { Header = "Next folder number (at least)", Value = d.next, Minimum = 1 };
             var pattern = new TextBox { Header = "Folder pattern", Text = d.pattern, PlaceholderText = "Follow the drive" };
             var skip = new TextBox { Header = "File types to leave on the card", Text = d.skip, PlaceholderText = "e.g. LRF THM" };
+            var recognise = new TextBox { Header = "Always recognise files named", Text = d.recognise, PlaceholderText = "e.g. DJI_* *.CR3" };
             var keep = new ToggleSwitch { Header = "Keep the card's folder layout", IsOn = d.keep_folders };
             var remove = new Button { Content = "Remove device" };
             var fields = new StackPanel { Spacing = 8 };
-            foreach (var field in new FrameworkElement[] { name, next, pattern, skip, keep, remove })
+            foreach (var field in new FrameworkElement[] { name, next, recognise, pattern, skip, keep, remove })
                 fields.Children.Add(field);
             var row = new Expander
             {
@@ -397,7 +529,7 @@ public sealed partial class MainWindow : Window
             };
             name.TextChanged += (_, _) => row.Header = name.Text == "" ? "New device" : name.Text;
             Func<Device> read = () => new Device(name.Text,
-                double.IsNaN(next.Value) ? 1 : (int)next.Value, pattern.Text, skip.Text, keep.IsOn);
+                double.IsNaN(next.Value) ? 1 : (int)next.Value, pattern.Text, skip.Text, keep.IsOn, recognise.Text);
             remove.Click += (_, _) => { rows.Children.Remove(row); entries.Remove(read); };
             entries.Add(read);
             rows.Children.Add(row);
