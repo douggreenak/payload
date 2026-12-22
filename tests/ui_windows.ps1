@@ -38,8 +38,8 @@ function Shot($name) {
   $bitmap.Save((Join-Path $Out $name), [System.Drawing.Imaging.ImageFormat]::Png)
 }
 
-$device = ById "Device0"
-$device.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+# Auto-detect is already chosen: Payload recognises the files itself.
+ById "DeviceAuto" | Out-Null
 $go = ById "OffloadButton"
 Wait-For "the Offload button" { $go.Current.IsEnabled } | Out-Null
 "summary: $(Text 'Summary')"

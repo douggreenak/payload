@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from e2e import check, fill, sample_pool, sha
+from e2e import check, check_mixed, mixed_card, sample_pool, sha
 from volumes import Volume
 
 app, out = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
@@ -24,8 +24,7 @@ with tempfile.TemporaryDirectory() as work:
         for label, size in (("DJI_CARD", 500), ("FIELD_SSD", 900)):
             volumes.append(Volume(label, size, work))
         card, drive = volumes
-        hashes = fill(card.path, ["DCIM/100MEDIA/DJI_0001.DNG", "DCIM/100MEDIA/DJI_0002.MP4",
-                                  "DCIM/100MEDIA/DJI_0003.DNG", "DCIM/100MEDIA/DJI_0004.MP4"], pool)
+        hashes = mixed_card(card.path, drive.path, pool)
         config = Path(work) / "config.json"
         config.write_text(json.dumps({"destination": str(drive.path), "delete_after": True,
                                       "devices": [{"name": "DJI Mini 2", "next": 13},
@@ -33,16 +32,15 @@ with tempfile.TemporaryDirectory() as work:
                                                   {"name": "FPV Drone", "next": 7},
                                                   {"name": "Canon", "next": 2}]}))
         env = {**os.environ, "PAYLOAD_CONFIG": str(config), "PAYLOAD_UITEST": str(out),
-               "PAYLOAD_UPDATES": "off"}
+               "PAYLOAD_UPDATES": "off",
+               "PAYLOAD_UITEST_DEVICE": ""}  # "": let Payload recognise each file
         # The sandbox profile is inherited by the engine the app starts.
         subprocess.run(["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)",
                         str(app / "Contents/MacOS/Payload")], env=env, check=True, timeout=480)
         report = json.loads((out / "result.json").read_text())
         print(report)
         check(report["ok"], "the app offloaded the card with networking denied")
-        folder = drive.path / "DJI Mini 2 13"
-        check({p.name: sha(p) for p in folder.iterdir() if p.name in hashes} == hashes,
-              "files on the drive are identical")
+        check_mixed(drive.path, hashes)
         check(not [p for p in (card.path / "DCIM").rglob("*") if p.is_file()], "card is empty")
     finally:
         for volume in volumes:

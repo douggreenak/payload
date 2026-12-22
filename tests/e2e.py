@@ -71,6 +71,28 @@ def sample_pool(folder):
     return pool
 
 
+MIXED = ["DCIM/100MEDIA/DJI_0021.MP4", "DCIM/100MEDIA/DJI_0022.MP4", "DCIM/100MEDIA/DJI_0023.DNG",
+         "DCIM/101CANON/IMG_0201.CR3", "DCIM/101CANON/IMG_0202.CR3"]
+
+
+def mixed_card(card, drive, pool):
+    """A card from a Mini 2 and a Canon, and a drive that already holds earlier folders of each.
+
+    Auto-detect should send the DJI files to "DJI Mini 2 13" and the Canon files to "Canon 8".
+    """
+    for folder, name in (("DJI Mini 2 12", "DJI_0001.MP4"), ("Canon 7", "IMG_0101.CR3")):
+        (drive / folder).mkdir()
+        (drive / folder / name).write_bytes(b"earlier footage")
+    return fill(card, MIXED, pool)
+
+
+def check_mixed(drive, hashes):
+    for folder, names in (("DJI Mini 2 13", ["DJI_0021.MP4", "DJI_0022.MP4", "DJI_0023.DNG"]),
+                          ("Canon 8", ["IMG_0201.CR3", "IMG_0202.CR3"])):
+        found = {p.name: sha(p) for p in (drive / folder).iterdir() if p.name in hashes}
+        check(found == {n: hashes[n] for n in names}, f"{folder} holds exactly its device's files")
+
+
 def fill(card, layout, pool):
     """Write files to the card and return {name: sha256}."""
     used, hashes = {}, {}

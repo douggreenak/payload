@@ -2,16 +2,29 @@
 
 [![CI](https://github.com/douggreenak/payload/actions/workflows/ci.yml/badge.svg)](https://github.com/douggreenak/payload/actions/workflows/ci.yml)
 
-Offload drone and camera SD cards to an external drive on a field laptop. A native
-app on each system. Copying is fully offline; the only network use is an optional check for a new version.
+Offload drone and camera SD cards to an external drive on a field laptop. Payload
+works out which device recorded each file, puts each device's files in its own
+next-numbered folder, copies and verifies them, then clears the card. A native app
+on each system. Copying is fully offline; the only network use is an optional
+check for a new version.
 
 ## Screenshots
 
-### Ready to offload
+### Ready to offload: where the files go
+
+Files are grouped by how they are named. Each group is shown with the device it
+goes to and the new folder that device gets. Change any group from its drop-down.
 
 | macOS (SwiftUI) | Windows (WinUI 3) | Linux (GTK 4 / libadwaita) |
 |---|---|---|
 | ![macOS, ready to offload](docs/screenshots/macos.png) | ![Windows, ready to offload](docs/screenshots/windows.png) | ![Linux, ready to offload](docs/screenshots/linux.png) |
+
+### When it can't tell
+
+A file type Payload has not seen before is flagged, and nothing copies until you
+choose a device for it (or leave it on the card).
+
+![Linux, a group that needs a choice](docs/screenshots/linux-choose.png)
 
 ### Copied, verified and cleared
 
@@ -19,29 +32,7 @@ app on each system. Copying is fully offline; the only network use is an optiona
 |---|---|---|
 | ![macOS, offload finished](docs/screenshots/macos-done.png) | ![Windows, offload finished](docs/screenshots/windows-done.png) | ![Linux, offload finished](docs/screenshots/linux-done.png) |
 
-### Which device recorded a file
-
-A card can hold files from several devices. Payload sorts them into groups by
-how they are named and what type they are. `DJI_0042.MP4` and `DJI_0043.MP4`
-are one group (`DJI_####.MP4`); `IMG_1234.CR3` is another. Each group goes to the
-device that has recorded files like it before, and every device gets its own
-next-numbered folder. A card with a Mini 2 and a Canon on it becomes
-`DJI Mini 2 13` and `Canon 8` in one offload.
-
-It learns from three places, strongest first:
-
-1. Rules you write for a device (Settings → the device → **Always recognise files named**, for example `DJI_* *.LRF`).
-2. Earlier offloads: every offload teaches it which device a group belongs to.
-3. The files already in each device's folders on the external drive, so it can
-   recognise your devices the first time it sees the drive.
-
-When it can't tell (a new kind of file, or two devices that name files alike,
-such as a plane and an FPV drone that both use an O4 Pro) it leaves the group
-unassigned and asks you to choose. Nothing copies until every group is either
-assigned or set to **Leave on card**. A guess based only on file type is
-labelled as a guess.
-
-## Settings
+### Settings
 
 | macOS | Windows | Linux |
 |---|---|---|
@@ -52,6 +43,10 @@ labelled as a guess.
 | Copying | Closing mid-copy | Cancelled |
 |---|---|---|
 | ![Copy in progress](docs/screenshots/linux-copying.png) | ![Confirmation before stopping](docs/screenshots/linux-stop.png) | ![Cancelled, card untouched](docs/screenshots/linux-cancelled.png) |
+
+### Updates (Linux; an example with a made-up newer version)
+
+![Update prompt](docs/screenshots/linux-update.png)
 
 ## Install
 
@@ -75,17 +70,46 @@ asks whether Payload may access removable volumes, choose **Allow**.
 
 ## Use
 
-1. Leave **Auto-detect** on and Payload works out which device recorded each file, or click a device to send everything to it.
-2. Insert the card. If it is the only card detected, it is selected for you.
-3. Check the card and the external drive. They are found automatically; use **Settings** for any other folder (remembered next time).
-4. Check the summary: it shows the full path being copied **from** and **to**.
-5. Look at **Where the files go**: each group of like files, the device it goes to and the new folder that device gets. Change any group with its drop-down. Then click **Offload**. When it says Done, eject the card.
+1. Insert the card. If it is the only card detected, it is selected for you.
+2. Leave **Auto-detect** on and Payload works out which device recorded each file,
+   or click a device to send everything to it.
+3. Check the card and the external drive. They are found automatically; use
+   **Settings** for any other folder (remembered next time).
+4. Look at **Where the files go**: each group of like files, its device and the
+   new folder that device gets. Change a group with its drop-down, or set it to
+   **Leave on card**. The summary underneath shows the full path being copied
+   **from** and **to**.
+5. Click **Offload**. When it says Done, eject the card.
+
+## Which device recorded a file
+
+A card can hold files from several devices. Payload sorts them into groups by
+how they are named and what type they are. `DJI_0042.MP4` and `DJI_0043.MP4`
+are one group (`DJI_####.MP4`); `IMG_1234.CR3` is another. Each group goes to the
+device that has recorded files like it before, and every device gets its own
+next-numbered folder. A card with a Mini 2 and a Canon on it becomes
+`DJI Mini 2 13` and `Canon 8` in one offload.
+
+It learns from three places, strongest first:
+
+1. Rules you write for a device (Settings → the device → **Always recognise files named**, for example `DJI_* *.LRF`).
+2. Earlier offloads: every offload teaches it which device a group belongs to.
+3. The files already in each device's folders on the external drive, so it can
+   recognise your devices the first time it sees the drive.
+
+When it can't tell (a new kind of file, or two devices that name files alike,
+such as a plane and an FPV drone that both use an O4 Pro) it leaves the group
+unassigned and asks you to choose. Nothing copies until every group is either
+assigned or set to **Leave on card**. A guess based only on file type is
+labelled as a guess. If you pick a device yourself, that one chip sends every
+file there.
 
 ## Settings
 
-The main window only asks which device the card came from. Everything else lives
-under **Settings**: other card or drive folders, whether to delete after verifying,
-and the folder names below.
+The main window is the device, the card, the drive and the map. Everything else is
+under **Settings**: other card or drive folders, whether to delete after
+verifying, update checks, a one-time folder name, the folder names below and each
+device's recognition rule.
 
 Nothing about your gear is built in. A new install starts with no devices; **Add
 common devices** in Settings adds the usual four. Under **Advanced** you can change
@@ -138,15 +162,16 @@ You can always override it:
   preview files. Skipped files are not copied and not deleted.
 - **Keep the card's folder layout**: copy `DCIM/...` as it is, not one flat folder.
 
-The plane and the FPV drone both use an O4 Pro, so their cards look alike.
-Check which device is selected before you offload.
+With several devices on one card, a typed name only works if all the files go to
+one device.
 
 ## What happens to your files
 
-1. Footage is copied into the new folder with ` (INCOMPLETE)` added to its name.
+1. Footage is copied into each device's new folder with ` (INCOMPLETE)` added to its name (the tag is editable in Settings).
 2. Every copy is read back and compared with the original by SHA-256.
 3. The ` (INCOMPLETE)` is removed.
-4. Only then are those files deleted from the card.
+4. Only then are those files deleted from the card. Each device's folder goes through
+   these steps in turn.
 
 If anything fails or you cancel, nothing is deleted. You can remove the
 `(INCOMPLETE)` folder and run it again.
@@ -163,14 +188,17 @@ structure is kept. Each folder gets a `payload-manifest.txt` of checksums.
   hold files over 4 GB.
 - The card must be a separate disk. Payload refuses folders on the computer's own
   disk, and drives that already hold Payload folders.
-- Settings are stored in `.payload.json` in your home folder.
+- Recognition is a good guess, not a certainty. Check the map before you offload,
+  especially with devices that name files alike.
+- Settings and what Payload has learned are stored in `.payload.json` in your home folder.
 
 ## How it is built
 
 `payload/core.py` does the copying, verifying and deleting, and is the only code
-that touches your files. The GTK app calls it directly. The SwiftUI and WinUI apps
-run it as a bundled helper and talk to it over pipes, so nothing opens a network
-port.
+that touches your files. `payload/recognize.py` decides which device recorded a
+file, and `payload/updater.py` is the only code that uses the network. The GTK app
+calls the engine directly. The SwiftUI and WinUI apps run it as a bundled helper
+and talk to it over pipes, so nothing opens a network port.
 
 | Folder | What it is |
 |---|---|
@@ -187,7 +215,7 @@ port.
     python3 packaging/build.py                       # installer for this OS
     python3 -m payload                               # run the GTK app from source
 
-UI tests run the installed app on virtual disks. `tests/ui_windows.py` operates the
+UI tests run the installed app on virtual disks with a card from a Mini 2 and a Canon, and check that each device's files land in the right folder. `tests/ui_windows.py` operates the
 real controls through Windows UI Automation; `tests/ui_linux.py` triggers the GTK
 widgets from code; `tests/ui_mac.py` has the app drive itself through the same
 actions its buttons call. Virtual disks need
