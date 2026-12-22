@@ -291,6 +291,16 @@ struct FlowView: View {
 
     private func files(_ n: Int) -> String { n == 1 ? "1 file" : "\(n) files" }
 
+    /// One curve per group of files that goes somewhere (or is deliberately left behind).
+    private var links: [(from: Int, to: Int, colour: Color, dashed: Bool)] {
+        flow.groups.enumerated().compactMap { i, g in
+            if let d = g.device, let j = flow.folders.firstIndex(where: { $0.device == d }) {
+                return (i, j, colour(d), false)
+            }
+            return g.device == nil && g.how == "skipped" ? (i, flow.folders.count, .gray, true) : nil
+        }
+    }
+
     private var showsStay: Bool { flow.groups.contains { $0.device == nil && $0.how == "skipped" } }
 
     var body: some View {
@@ -298,21 +308,19 @@ struct FlowView: View {
         HStack(alignment: .top, spacing: 0) {
             VStack(spacing: gap) { ForEach(flow.groups, id: \.key) { group($0) } }
                 .frame(maxWidth: .infinity)
-            Canvas { context, size in
-                for (i, g) in flow.groups.enumerated() {
-                    var target: Int?
-                    if let d = g.device { target = flow.folders.firstIndex { $0.device == d } }
-                    else if g.how == "skipped" { target = flow.folders.count }
-                    guard let j = target else { continue }
-                    let y1 = CGFloat(i) * (row + gap) + row / 2, y2 = CGFloat(j) * (row + gap) + row / 2
-                    var path = Path()
-                    path.move(to: CGPoint(x: 0, y: y1))
-                    path.addCurve(to: CGPoint(x: size.width, y: y2),
-                                  control1: CGPoint(x: size.width * 0.55, y: y1),
-                                  control2: CGPoint(x: size.width * 0.45, y: y2))
-                    let dashed = g.device == nil
-                    context.stroke(path, with: .color(dashed ? .gray : colour(g.device)),
-                                   style: StrokeStyle(lineWidth: 3, dash: dashed ? [6, 5] : []))
+            GeometryReader { geo in
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(links.enumerated()), id: \.offset) { _, link in
+                        Path { path in
+                            let y1 = CGFloat(link.from) * (row + gap) + row / 2
+                            let y2 = CGFloat(link.to) * (row + gap) + row / 2
+                            path.move(to: CGPoint(x: 0, y: y1))
+                            path.addCurve(to: CGPoint(x: geo.size.width, y: y2),
+                                          control1: CGPoint(x: geo.size.width * 0.55, y: y1),
+                                          control2: CGPoint(x: geo.size.width * 0.45, y: y2))
+                        }
+                        .stroke(link.colour, style: StrokeStyle(lineWidth: 3, dash: link.dashed ? [6, 5] : []))
+                    }
                 }
             }
             .frame(width: 44, height: CGFloat(rows) * (row + gap))
