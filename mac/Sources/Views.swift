@@ -277,7 +277,8 @@ private let palette: [Color] = [
 struct FlowView: View {
     @ObservedObject var model: Model
     let flow: FlowInfo
-    private let row: CGFloat = 64
+    private var row: CGFloat { flow.groups.count > 6 ? 46 : 64 }  // shorter rows when there are many
+    private var compact: Bool { flow.groups.count > 6 }
     private let gap: CGFloat = 10
 
     private func colour(_ device: String?) -> Color {
@@ -286,10 +287,11 @@ struct FlowView: View {
     }
 
     private func sizeText(_ bytes: Double) -> String {
-        bytes >= 1e9 ? String(format: "%.1f GB", bytes / 1e9) : String(format: "%.1f MB", bytes / 1e6)
+        bytes >= 1e12 ? String(format: "%.2f TB", bytes / 1e12)
+            : bytes >= 1e9 ? String(format: "%.1f GB", bytes / 1e9) : String(format: "%.1f MB", bytes / 1e6)
     }
 
-    private func files(_ n: Int) -> String { n == 1 ? "1 file" : "\(n) files" }
+    private func files(_ n: Int) -> String { n == 1 ? "1 file" : "\(n.formatted()) files" }
 
     /// One curve per group of files that goes somewhere (or is deliberately left behind).
     private var links: [(from: Int, to: Int, colour: Color, dashed: Bool)] {
@@ -305,6 +307,13 @@ struct FlowView: View {
 
     var body: some View {
         let rows = max(flow.groups.count, flow.folders.count + (showsStay ? 1 : 0))
+        VStack(alignment: .leading, spacing: 8) {
+            if flow.groups.count > 1 {
+                Text("\(flow.groups.count) groups · \(files(flow.groups.reduce(0) { $0 + $1.count }))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            // A card can have dozens of groups: the map scrolls rather than pushing Offload away.
+            ScrollView {
         HStack(alignment: .top, spacing: 0) {
             VStack(spacing: gap) { ForEach(flow.groups, id: \.key) { group($0) } }
                 .frame(maxWidth: .infinity)
@@ -334,6 +343,9 @@ struct FlowView: View {
             }
             .frame(maxWidth: .infinity)
         }
+            }
+            .frame(height: min(CGFloat(rows) * (row + gap), 380))
+        }
         .disabled(model.running)
     }
 
@@ -359,7 +371,7 @@ struct FlowView: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
-                ForEach(lines, id: \.self) {
+                ForEach(compact ? [lines.filter { !$0.isEmpty }.joined(separator: " · ")] : lines, id: \.self) {
                     Text($0).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }

@@ -220,14 +220,14 @@ public sealed partial class MainWindow : Window
         return new SolidColorBrush(i < 0 ? Colors.Gray : Palette[i % Palette.Length]);
     }
 
-    private static string SizeText(double bytes) => bytes >= 1e9 ? $"{bytes / 1e9:0.0} GB" : $"{bytes / 1e6:0.0} MB";
-    private static string FilesText(int n) => n == 1 ? "1 file" : $"{n} files";
+    private static string SizeText(double bytes) => bytes >= 1e12 ? $"{bytes / 1e12:0.00} TB" : bytes >= 1e9 ? $"{bytes / 1e9:0.0} GB" : $"{bytes / 1e6:0.0} MB";
+    private static string FilesText(int n) => n == 1 ? "1 file" : $"{n:N0} files";
 
-    private static Border Node(Brush accent, string title, IEnumerable<string> lines, FrameworkElement? extra = null)
+    private static Border Node(Brush accent, string title, IEnumerable<string> lines, double height, bool compact, FrameworkElement? extra = null)
     {
         var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
         texts.Children.Add(new TextBlock { Text = title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-        foreach (var line in lines)
+        foreach (var line in compact ? new[] { string.Join(" · ", lines.Where(l => l != "")) } : lines)
             texts.Children.Add(new TextBlock { Text = line, Opacity = 0.7, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
         var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -241,7 +241,7 @@ public sealed partial class MainWindow : Window
         }
         return new Border
         {
-            Height = 64,
+            Height = height,
             CornerRadius = new CornerRadius(8),
             Background = new SolidColorBrush(ColorHelper.FromArgb(24, 128, 128, 128)),
             BorderBrush = accent,
@@ -257,7 +257,9 @@ public sealed partial class MainWindow : Window
         FlowHost.Children.Clear();
         FlowHost.Visibility = flow.groups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (flow.groups.Count == 0) return;
-        const double row = 64, gap = 10;
+        bool compact = flow.groups.Count > 6;
+        double row = compact ? 46 : 64;
+        const double gap = 10;
         bool showsStay = flow.groups.Any(g => g.device == null && g.how == "skipped");
         int rows = Math.Max(flow.groups.Count, flow.folders.Count + (showsStay ? 1 : 0));
         var left = new StackPanel { Spacing = gap };
@@ -283,7 +285,7 @@ public sealed partial class MainWindow : Window
                 _ = UpdatePreview();
             };
             left.Children.Add(Node(Accent(g.device, unassigned), g.label,
-                new[] { $"{FilesText(g.count)} · {SizeText(g.bytes)}", g.why }, drop));
+                new[] { $"{FilesText(g.count)} · {SizeText(g.bytes)}", g.why }, row, compact, drop));
 
             int target = g.device != null ? flow.folders.FindIndex(f => f.device == g.device)
                          : g.how == "skipped" ? flow.folders.Count : -1;
@@ -311,9 +313,9 @@ public sealed partial class MainWindow : Window
         {
             string more = f.skipped > 0 ? $" · {FilesText(f.skipped)} stay on the card" : "";
             right.Children.Add(Node(Accent(f.device), f.device,
-                new[] { "New folder: " + f.folder, $"{FilesText(f.count)} · {SizeText(f.bytes)}{more}" }));
+                new[] { "New folder: " + f.folder, $"{FilesText(f.count)} · {SizeText(f.bytes)}{more}" }, row, compact));
         }
-        if (showsStay) right.Children.Add(Node(new SolidColorBrush(Colors.Gray), "Stays on the card", new[] { FilesText(flow.left) }));
+        if (showsStay) right.Children.Add(Node(new SolidColorBrush(Colors.Gray), "Stays on the card", new[] { FilesText(flow.left) }, row, compact));
 
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -325,7 +327,10 @@ public sealed partial class MainWindow : Window
         grid.Children.Add(canvas);
         grid.Children.Add(right);
         FlowHost.Children.Add(new TextBlock { Text = "Where the files go", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
-        FlowHost.Children.Add(grid);
+        if (flow.groups.Count > 1)
+            FlowHost.Children.Add(new TextBlock { Text = $"{flow.groups.Count} groups · {FilesText(flow.groups.Sum(g => g.count))}", Opacity = 0.7 });
+        // A card can have dozens of groups: the map scrolls rather than pushing Offload away.
+        FlowHost.Children.Add(new ScrollViewer { Content = grid, MaxHeight = 380, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 12, 0) });
     }
 
     private void SetSource(string path) => source = path;

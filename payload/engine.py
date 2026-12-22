@@ -20,11 +20,13 @@ from payload import __version__, core, patterns, recognize, updater
 
 
 def size_text(n):
+    if n >= 1e12:
+        return f"{n / 1e12:.2f} TB"
     return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB"
 
 
 def files_text(n):
-    return "1 file" if n == 1 else f"{n} files"
+    return "1 file" if n == 1 else f"{n:,} files"
 
 
 def done_message(result):
@@ -113,10 +115,12 @@ class Engine:
             raise core.PayloadError("Add a device in Settings first.")
         flow = self._plan(config, source, device, folder, assign)
         count = sum(f["count"] for f in flow["folders"])
-        info = {"flow": {k: flow[k] for k in ("groups", "folders", "left", "unassigned")},
+        # The list of every file path stays inside the engine; a card can hold thousands.
+        folders = [{k: v for k, v in f.items() if k != "only"} for f in flow["folders"]]
+        info = {"flow": {"groups": flow["groups"], "folders": folders, "left": flow["left"],
+                         "unassigned": flow["unassigned"]},
                 "count": count, "bytes": sum(f["bytes"] for f in flow["folders"]),
                 "skipped": flow["left"], "ready": bool(count) and not flow["unassigned"]}
-        folders = flow["folders"]
         info["folder"] = "; ".join(f["folder"] for f in folders)
         info["to"] = "; ".join(f["to"] for f in folders)
         info["from"] = folders[0]["from"] if folders else str(source)

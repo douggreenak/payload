@@ -78,15 +78,18 @@ def choose_folder(window, title, done):
 
 
 PALETTE = ["#3584e4", "#e66100", "#26a269", "#9141ac", "#c01c28", "#1c71d8", "#865e3c", "#613583"]
-ROW, GAP = 64, 10
+ROW, COMPACT, GAP = 64, 46, 10
+MANY = 6  # more groups than this and the rows get shorter
 
 
 def size_text(n):
+    if n >= 1e12:
+        return f"{n / 1e12:.2f} TB"
     return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB"
 
 
 def files_text(n):
-    return "1 file" if n == 1 else f"{n} files"
+    return "1 file" if n == 1 else f"{n:,} files"
 
 
 class Lines(Gtk.Widget):
@@ -96,9 +99,10 @@ class Lines(Gtk.Widget):
         super().__init__(hexpand=False)
         self.set_size_request(70, -1)
         self.links = []  # (left row, right row, colour, solid)
+        self.row = ROW
 
-    def set_links(self, links):
-        self.links = links
+    def set_links(self, links, row):
+        self.links, self.row = links, row
         self.queue_draw()
 
     def do_snapshot(self, snapshot):
@@ -106,7 +110,7 @@ class Lines(Gtk.Widget):
             return  # GTK older than 4.14 has no curves; the boxes still say it all
         width = self.get_width()
         for left, right, colour, solid in self.links:
-            y1, y2 = left * (ROW + GAP) + ROW / 2, right * (ROW + GAP) + ROW / 2
+            y1, y2 = left * (self.row + GAP) + self.row / 2, right * (self.row + GAP) + self.row / 2
             builder = Gsk.PathBuilder.new()
             builder.move_to(0, y1)
             builder.cubic_to(width * 0.55, y1, width * 0.45, y2, width, y2)
@@ -124,7 +128,11 @@ class Flow(Gtk.Box):
     def __init__(self, on_assign):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False)
         self.on_assign = on_assign
-        self.append(Gtk.Label(label="Where the files go", xalign=0, css_classes=["heading"]))
+        top = Gtk.Box(spacing=8)
+        top.append(Gtk.Label(label="Where the files go", xalign=0, css_classes=["heading"]))
+        self.count = Gtk.Label(xalign=0, css_classes=["dim-label"])
+        top.append(self.count)
+        self.append(top)
         body = Gtk.Box(spacing=0)
         self.left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP, hexpand=True,
                             homogeneous=False)
@@ -132,7 +140,12 @@ class Flow(Gtk.Box):
         self.right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP, hexpand=True)
         for column in (self.left, self.lines, self.right):
             body.append(column)
-        self.append(body)
+        # A card can have dozens of groups: the map scrolls instead of pushing Offload away.
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                    propagate_natural_height=True, min_content_height=200,
+                                    max_content_height=380)
+        scroll.set_child(body)
+        self.append(scroll)
         self.provider = Gtk.CssProvider()
         self.provider.load_from_string("\n".join(
             f".flow-{i} {{ border-left: 6px solid {c}; }}" for i, c in enumerate(PALETTE))
@@ -147,7 +160,9 @@ class Flow(Gtk.Box):
             box.remove(child)
 
     def _node(self, style, title, lines, extra=None):
-        card = Gtk.Box(spacing=8, css_classes=["card", style], height_request=ROW,
+        if self.row < ROW:  # compact: one caption line
+            lines = [" · ".join(line for line in lines if line)]
+        card = Gtk.Box(spacing=8, css_classes=["card", style], height_request=self.row,
                        margin_top=0, valign=Gtk.Align.START)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True,
                        valign=Gtk.Align.CENTER, margin_start=10, margin_end=6)
@@ -167,7 +182,11 @@ class Flow(Gtk.Box):
         for box in (self.left, self.right):
             self._clear(box)
         self.last = flow
+        total = sum(g["count"] for g in flow["groups"])
+        self.count.set_text(f"{len(flow['groups'])} groups · {files_text(total)}"
+                            if len(flow["groups"]) > 1 else "")
         groups, folders = flow["groups"], flow["folders"]
+        self.row = COMPACT if len(groups) > MANY else ROW
         self.set_visible(bool(groups))
         colour = {n: i % len(PALETTE) for i, n in enumerate(names)}
         row_of = {f["device"]: i for i, f in enumerate(folders)}
@@ -203,8 +222,8 @@ class Flow(Gtk.Box):
         if has_left and any(g["how"] == "skipped" for g in groups):
             self.right.append(self._node("flow-none", "Stays on the card",
                                          [f"{files_text(flow['left'])}"]))
-        self.lines.set_links(links)
-        self.lines.set_size_request(70, max(len(groups), len(folders) + 1) * (ROW + GAP))
+        self.lines.set_links(links, self.row)
+        self.lines.set_size_request(70, max(len(groups), len(folders) + 1) * (self.row + GAP))
 
     def _picked(self, drop, _, key, options):
         choice = options[drop.get_selected()]
@@ -215,7 +234,7 @@ class Flow(Gtk.Box):
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Payload", default_width=620, default_height=640)
+        super().__init__(application=app, title="Payload", default_width=620, default_height=820)
         self.engine = Engine()
         self.device = ""
         self.config = None

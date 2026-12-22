@@ -1,4 +1,4 @@
-; Inno Setup script: iscc /DVersion=2.4.0 packaging\windows.iss
+; Inno Setup script: iscc /DVersion=2.4.1 packaging\windows.iss
 [Setup]
 AppId={{6E0B2C52-7D0B-4C59-9B5E-5A1E3F2C9D41}
 AppName=Payload

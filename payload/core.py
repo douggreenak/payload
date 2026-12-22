@@ -332,7 +332,7 @@ def plan_all(source, destination, devices, device="", assign=None, learned=None,
             name, how = device, "chosen"
         if name:
             batches.setdefault(name, []).extend(g["files"])
-        shown.append({"key": k, "label": recognize.label(k), "count": len(g["files"]),
+        shown.append({"key": k, "label": recognize.label_for(g["sample"]), "count": len(g["files"]),
                       "bytes": sum(f[1] for f in g["files"]), "device": name, "how": how,
                       "candidates": options, "why": recognize.explain(how, name, options)})
     if override and len(batches) > 1:

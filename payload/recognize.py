@@ -1,9 +1,10 @@
 """Work out which device recorded a file, from how it is named and what type it is.
 
-A file's "key" is its name with every run of digits replaced by # plus its
-extension: DJI_0042.MP4 becomes DJI_####.MP4 and IMG_1234.CR3 becomes IMG_####.CR3.
-Cameras keep the same style, so a key tells devices apart (a Mini 2 writes
-DJI_####, an O4 Pro writes DJI_##############_####_D).
+A file's "key" is its name with every run of digits replaced by one # plus its
+extension: DJI_0042.MP4 becomes DJI_#.MP4 and IMG_1234.CR3 becomes IMG_#.CR3, so
+IMG_9999 and IMG_10000 stay together. Cameras keep the same style, so a key tells
+devices apart (a Mini 2 writes DJI_#, an O4 Pro writes DJI_#_#_D). People see the
+name with the digits kept, DJI_####.MP4, from label_for().
 
 Where the keys come from, strongest first:
   1. rules the user wrote for a device, such as "DJI_* *.LRF"
@@ -26,7 +27,7 @@ MAX_LEARNED = 200  # remembered keys per device
 
 def split(name):
     stem, ext = os.path.splitext(name)
-    return re.sub(r"\d+", lambda m: "#" * len(m[0]), stem).upper(), ext.upper()
+    return re.sub(r"\d+", "#", stem).upper(), ext.upper()
 
 
 def key(name):
@@ -34,9 +35,10 @@ def key(name):
     return f"{shape}|{ext}"
 
 
-def label(group_key):
-    shape, ext = group_key.split("|", 1)
-    return shape + ext
+def label_for(name):
+    """A file name with its digits shown as #, for people: DJI_####.MP4."""
+    stem, ext = os.path.splitext(name)
+    return re.sub(r"\d+", lambda m: "#" * len(m[0]), stem).upper() + ext.upper()
 
 
 def words(text):

@@ -26,6 +26,13 @@ choose a device for it (or leave it on the card).
 
 ![Linux, a group that needs a choice](docs/screenshots/linux-choose.png)
 
+### Big cards
+
+With many kinds of file the map scrolls and its rows get shorter, so the Offload
+button stays in view. It shows how many groups and files there are.
+
+![Linux, 36 groups and 1,440 files](docs/screenshots/linux-many.png)
+
 ### Copied, verified and cleared
 
 | macOS | Windows | Linux |
