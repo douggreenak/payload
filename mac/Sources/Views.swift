@@ -103,6 +103,7 @@ struct DeviceEditor: View {
     @State private var marker = ""
     @State private var cardNames = ""
     @State private var ignoreNames = ""
+    @State private var checkUpdates = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -120,6 +121,14 @@ struct DeviceEditor: View {
                     }
                     section("After copying", nil) {
                         Toggle("Delete from card after verifying", isOn: $deleteAfter)
+                    }
+                    section("Updates", "Payload only goes online to look for a new version, and never while copying. Nothing about you or your files is sent.") {
+                        Toggle("Check for updates when Payload starts", isOn: $checkUpdates)
+                        HStack {
+                            Button("Check Now") { model.checkNow() }
+                            Text(model.updateNote.isEmpty ? "You have \(model.version)" : model.updateNote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     section("Next offload", "Name the folder yourself, just this once. Leave blank for automatic.") {
                         TextField("Folder name", text: $folder, prompt: Text("Automatic"))
@@ -196,6 +205,7 @@ struct DeviceEditor: View {
             marker = model.marker.trimmingCharacters(in: .whitespaces)
             cardNames = model.cardNames
             ignoreNames = model.ignoreNames
+            checkUpdates = model.checkUpdates
         }
         .task { found = (try? await model.engine.send("found", as: Found.self))?.text ?? "" }
     }
@@ -236,6 +246,7 @@ struct DeviceEditor: View {
                 model.marker = marker
                 model.cardNames = cardNames
                 model.ignoreNames = ignoreNames
+                model.checkUpdates = checkUpdates
                 try await model.save(rows.map(\.device))
                 model.folderTyped(folder.trimmingCharacters(in: .whitespaces))
                 model.editing = false

@@ -20,6 +20,9 @@ public sealed partial class MainWindow : Window
     private readonly Engine engine = new();
     private Config config = new("", true, new List<Device>());
     private List<Device> templates = new();
+    private int updateSeen;
+    private bool asking;
+    private string updateNote = "";
     private List<Volume> volumes = new();
     private List<Volume> drives = new();
     private string device = "", source = "";
@@ -45,6 +48,13 @@ public sealed partial class MainWindow : Window
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "icon.ico"));
         AppWindow.Closing += OnClosing;
         _ = Poll();
+        _ = CheckSoon();
+    }
+
+    private async Task CheckSoon()
+    {
+        await Task.Delay(3000);
+        try { await engine.Send("update_check"); } catch (EngineException) { }
     }
 
     private async Task Poll()
@@ -83,6 +93,51 @@ public sealed partial class MainWindow : Window
             if (replugged) _ = UpdatePreview();
         }
         ShowJob(state.job);
+        if (state.update is { } update) OfferUpdate(update);
+    }
+
+    private async void OfferUpdate(UpdateInfo update)
+    {
+        switch (update.state)
+        {
+            case "downloading": Say($"Downloading the update… {(int)((update.done ?? 0) * 100)}%", true); return;
+            case "installing": Say("Installing the update…", true); return;
+            case "ready": closing = true; engine.Shutdown(); Close(); return;
+        }
+        if (update.id == updateSeen || running || asking || update.state is "idle" or "checking") return;
+        updateSeen = update.id;
+        if (update.message is { } note && update.manual) updateNote = note;
+        if (update.state == "available")
+        {
+            updateNote = $"Payload {update.version} is available";
+            asking = true;
+            var notes = update.notes ?? "";
+            var ask = new ContentDialog
+            {
+                XamlRoot = Root.XamlRoot,
+                Title = $"Payload {update.version} is available",
+                Content = new TextBlock
+                {
+                    Text = $"You have {Version.Text.Replace("Payload ", "")}. Download and install it now? Payload will restart."
+                           + (notes == "" ? "" : "\n\n" + (notes.Length > 600 ? notes[..600] : notes)),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = "Update",
+                CloseButtonText = "Not now",
+                DefaultButton = ContentDialogButton.Primary,
+            };
+            try
+            {
+                if (await ask.ShowAsync() == ContentDialogResult.Primary)
+                {
+                    try { await engine.Send("update_install"); }
+                    catch (EngineException e) { Say(e.Message, false); }
+                }
+            }
+            catch (COMException) { updateSeen = 0; } // another dialog is open: ask again soon
+            asking = false;
+        }
+        else if (update.manual && update.state == "error") Say(update.message ?? "", false);
     }
 
     private void Fill(ComboBox box, List<string> paths, List<Volume> list, string selected, string empty)
@@ -188,6 +243,7 @@ public sealed partial class MainWindow : Window
             ["marker"] = config.marker,
             ["card_names"] = config.card_names,
             ["ignore_names"] = config.ignore_names,
+            ["check_updates"] = config.check_updates,
             ["devices"] = devices,
         });
         config = (await engine.Send<EngineState>("state")).config;
@@ -364,6 +420,23 @@ public sealed partial class MainWindow : Window
         try { found = (await engine.Send<Found>("found")).text; }
         catch (EngineException problem) { error.Text = problem.Message; }
 
+        var checkUpdates = new ToggleSwitch { Header = "Check for updates when Payload starts", IsOn = config.check_updates };
+        var checkNow = new Button { Content = "Check now" };
+        var checkNote = new TextBlock { Text = updateNote == "" ? Version.Text.Replace("Payload ", "You have ") : updateNote, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center };
+        checkNow.Click += async (_, _) =>
+        {
+            checkNote.Text = "Checking…";
+            try { await engine.Send("update_check", new() { ["manual"] = true }); }
+            catch (EngineException problem) { checkNote.Text = problem.Message; return; }
+            for (int i = 0; i < 40; i++)
+            {
+                await Task.Delay(500);
+                var update = (await engine.Send<EngineState>("state")).update;
+                if (update is null || update.state == "checking") continue;
+                checkNote.Text = update.message ?? (update.version is null ? "" : $"Payload {update.version} is available");
+                break;
+            }
+        };
         var delete = new ToggleSwitch { Header = "Delete from card after verifying", IsOn = config.delete_after };
         var once = new TextBox { PlaceholderText = "Automatic", Text = folder };
 
@@ -372,6 +445,13 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(Note("Cards and drives are found automatically. Pick a folder here to use somewhere else."));
         panel.Children.Add(Place("SD card folder", card, p => card = p));
         panel.Children.Add(Place("External drive folder", drive, p => drive = p));
+        panel.Children.Add(Heading("Updates"));
+        panel.Children.Add(Note("Payload only goes online to look for a new version, and never while copying. Nothing about you or your files is sent."));
+        panel.Children.Add(checkUpdates);
+        var checkRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        checkRow.Children.Add(checkNow);
+        checkRow.Children.Add(checkNote);
+        panel.Children.Add(checkRow);
         panel.Children.Add(Heading("After copying"));
         panel.Children.Add(delete);
         panel.Children.Add(Heading("Next offload"));
@@ -407,7 +487,7 @@ public sealed partial class MainWindow : Window
             var devices = entries.Select(read => read()).ToList();
             try
             {
-                config = config with { destination = drive, delete_after = delete.IsOn, marker = marker.Text, card_names = cardNames.Text, ignore_names = ignoreNames.Text };
+                config = config with { destination = drive, delete_after = delete.IsOn, marker = marker.Text, card_names = cardNames.Text, ignore_names = ignoreNames.Text, check_updates = checkUpdates.IsOn };
                 await Save(devices);
                 SetSource(card);
                 folder = once.Text.Trim();

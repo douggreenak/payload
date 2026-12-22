@@ -1,4 +1,6 @@
 import hashlib
+import http.server
+import threading
 import json
 import os
 import shutil
@@ -10,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from payload import core, engine, patterns
+from payload import core, engine, patterns, updater
 
 
 class Base(unittest.TestCase):
@@ -302,6 +304,96 @@ class FlexibleTests(Base):
         config = core.load_config()
         self.assertEqual((config["marker"], config["card_names"], config["ignore_names"]),
                          (" (x)", "eos", "backup"))
+
+
+class UpdateTests(Base):
+    """The update check against a local web server standing in for GitHub."""
+
+    def serve(self, tag="v9.0.0", payload=b"installer bytes", sum_of=None):
+        name = updater.asset_name(["Payload-9.0.0-macos-intel.dmg", "Payload-9.0.0-macos-apple-silicon.dmg",
+                                   "Payload-9.0.0-windows-setup.exe", "payload_9.0.0_all.deb"])
+        digest = hashlib.sha256(sum_of or payload).hexdigest()
+        files = {"/sums": f"{digest}  {name}\n".encode(), "/file": payload}
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/api":
+                    base = f"http://127.0.0.1:{self.server.server_port}"
+                    body = json.dumps({"tag_name": tag, "body": "Notes", "assets": [
+                        {"name": name, "browser_download_url": base + "/file"},
+                        {"name": "SHA256SUMS.txt", "browser_download_url": base + "/sums"}]}).encode()
+                else:
+                    body = files[self.path]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for p in (mock.patch.object(updater, "API", f"http://127.0.0.1:{server.server_port}/api"),
+                  mock.patch.dict(os.environ, {"PAYLOAD_UPDATE_API": "x"})):
+            p.start()
+            self.addCleanup(p.stop)
+        return name
+
+    def test_versions(self):
+        self.assertTrue(updater.newer("v2.10.0", "2.9.1"))
+        self.assertFalse(updater.newer("v2.2.0", "2.2.0"))
+        self.assertFalse(updater.newer("v2.1.9", "2.2.0"))
+
+    def test_finds_a_newer_release_and_downloads_it(self):
+        name = self.serve()
+        found = updater.check()
+        self.assertEqual((found["version"], found["asset"], found["notes"]), ("9.0.0", name, "Notes"))
+        path = updater.download(found, self.drive)
+        self.assertEqual(path.read_bytes(), b"installer bytes")
+
+    def test_nothing_to_do_when_up_to_date(self):
+        self.serve(tag="v" + updater.__version__)
+        self.assertIsNone(updater.check())
+
+    def test_bad_checksum_is_thrown_away(self):
+        self.serve(sum_of=b"something else")
+        with self.assertRaises(updater.UpdateError):
+            updater.download(updater.check(), self.drive)
+        self.assertEqual(list(self.drive.iterdir()), [])
+
+    def test_offline_is_a_quiet_error(self):
+        with mock.patch.object(updater, "API", "http://127.0.0.1:9/none"):
+            with self.assertRaises(updater.UpdateError):
+                updater.check()
+
+    def test_engine_reports_and_respects_settings(self):
+        self.serve()
+        app = engine.Engine()
+        app.save(str(self.drive), True, [{"name": "A"}], check_updates=False)
+        app.update_check()  # switched off in the settings
+        self.assertEqual(app.state()["update"]["state"], "idle")
+        app.update_check(manual=True)
+        for _ in range(100):
+            if app.update["state"] != "checking":
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual((app.update["state"], app.update["version"]), ("available", "9.0.0"))
+        with mock.patch.dict(os.environ, {"PAYLOAD_UPDATES": "off"}):
+            self.assertTrue(updater.disabled())
+
+    def test_no_update_while_copying(self):
+        self.serve()
+        app = engine.Engine()
+        app.save(str(self.drive), True, [{"name": "A"}])
+        with mock.patch.object(app, "busy", return_value=True):
+            app.update_check()
+            self.assertEqual(app.update["state"], "idle")
+            with self.assertRaises(core.PayloadError):
+                app.update_install()
 
 
 class EngineTests(Base):

@@ -46,6 +46,7 @@ DEFAULT_CONFIG = {
     "marker": DEFAULT_MARKER,  # added to a folder's name while it is still being copied
     "card_names": "",          # drives whose name has one of these words are cards
     "ignore_names": "",        # drives whose name has one of these words are never listed
+    "check_updates": True,     # look for a newer Payload when the app starts
 }
 
 

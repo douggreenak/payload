@@ -12,13 +12,16 @@ namespace Payload;
 
 public record Device(string name, int next, string pattern = "", string skip = "", bool keep_folders = false);
 public record Config(string destination, bool delete_after, List<Device> devices,
-                     string marker = " (INCOMPLETE)", string card_names = "", string ignore_names = "");
+                     string marker = " (INCOMPLETE)", string card_names = "", string ignore_names = "",
+                     bool check_updates = true);
 public record Volume(string path, string label, bool card);
 public record JobResult(List<string> problems);
 public record Job(string state, string? phase, double? done, double? total, string? file,
                   string? message, JobResult? result);
+public record UpdateInfo(string state, int id, bool manual, string? version = null,
+                         string? notes = null, string? message = null, double? done = null);
 public record EngineState(string version, Config config, List<Volume> volumes, Job job,
-                          List<Device>? templates = null);
+                          List<Device>? templates = null, UpdateInfo? update = null);
 public record Preview(string text, int count);
 public record Found(string text);
 

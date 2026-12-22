@@ -3,7 +3,7 @@
 [![CI](https://github.com/douggreenak/payload/actions/workflows/ci.yml/badge.svg)](https://github.com/douggreenak/payload/actions/workflows/ci.yml)
 
 Offload drone and camera SD cards to an external drive on a field laptop. A native
-app on each system, fully offline.
+app on each system. Copying is fully offline; the only network use is an optional check for a new version.
 
 ## Screenshots
 
@@ -71,6 +71,21 @@ the tag put on a folder while it is still copying (default `(INCOMPLETE)`), name
 drives that should always count as cards (for example `EOS`), and name drives
 that should never be listed (for example `Backup`). Copy verification stays on
 and can't be turned off.
+
+## Updates
+
+When Payload starts it asks GitHub whether a newer release exists. It sends nothing
+about you or your files, never does this while copying, and only looks at this
+project's public releases. If there is one, it asks whether to update. Say yes
+and it downloads the installer for your system, checks it against the release's
+`SHA256SUMS.txt`, installs it and restarts:
+
+- **Mac:** replaces `Payload.app` in place (it needs to be somewhere you can write to).
+- **Windows:** runs the setup program quietly; Windows may ask for permission if it was installed for all users.
+- **Linux:** installs the `.deb` with `apt` after a password prompt.
+
+Turn the check off, or run it now, under **Settings → Updates**. Set the
+environment variable `PAYLOAD_UPDATES=off` to disable all update traffic.
 
 ## Folder names
 

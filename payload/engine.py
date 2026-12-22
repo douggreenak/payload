@@ -13,7 +13,9 @@ import os
 import sys
 import threading
 
-from payload import __version__, core, patterns
+import shutil
+
+from payload import __version__, core, patterns, updater
 
 
 def size_text(n):
@@ -35,7 +37,11 @@ def done_message(result):
 
 
 class Engine:
-    def __init__(self):
+    def __init__(self, app_pid=None):
+        self.app_pid = app_pid or os.getpid()  # the app that an update has to wait for
+        self.update = {"state": "idle", "id": 0, "manual": False}
+        self.updating = False
+        self.found = None
         self.lock = threading.Lock()
         self.cancel_requested = threading.Event()
         self.job = {"state": "idle"}
@@ -51,10 +57,11 @@ class Engine:
             name = os.path.basename(v["path"].rstrip("/\\")) or v["path"]
             v["label"] = f"{name} · {size_text(v['free'])} free"
         return {"version": __version__, "config": config, "volumes": volumes,
-                "job": self.job, "templates": core.TEMPLATES}
+                "job": self.job, "templates": core.TEMPLATES,
+                "update": self.update}
 
     def save(self, destination, delete_after, devices, marker=None, card_names=None,
-             ignore_names=None):
+             ignore_names=None, check_updates=None):
         with self.lock:
             if self.busy():
                 raise core.PayloadError("Wait for the current copy to finish.")
@@ -67,7 +74,9 @@ class Engine:
                               "delete_after": bool(delete_after), "devices": devices,
                               "marker": core.clean_marker(pick(marker, "marker")),
                               "card_names": pick(card_names, "card_names"),
-                              "ignore_names": pick(ignore_names, "ignore_names")})
+                              "ignore_names": pick(ignore_names, "ignore_names"),
+                              "check_updates": old["check_updates"] if check_updates is None
+                              else bool(check_updates)})
         return {}
 
     def _tidy(self, device):
@@ -120,6 +129,8 @@ class Engine:
         with self.lock:
             if self.busy():
                 raise core.PayloadError("A copy is already running.")
+            if self.updating:
+                raise core.PayloadError("Payload is installing an update. Wait a moment.")
             config = core.load_config()
             chosen = self._device(config, device)
             self.cancel_requested.clear()
@@ -153,6 +164,71 @@ class Engine:
             result["problems"].append(f"Could not save the folder number: {e}")
         self.job = {"state": "done", "result": result, "message": done_message(result)}
 
+    # ---------------------------------------------------------------- updates
+
+    def _set_update(self, **fields):
+        self.update = {**self.update, **fields}
+
+    def update_check(self, manual=False):
+        """Look for a newer release in the background. The result shows up in state()."""
+        with self.lock:
+            if self.busy() or self.updating or updater.disabled():
+                if manual and updater.disabled():
+                    self._set_update(state="error", manual=True, id=self.update["id"] + 1,
+                                     message="Update checks are switched off.")
+                return {}
+            if not manual and not core.load_config()["check_updates"]:
+                return {}
+            self.updating = True
+            self._set_update(state="checking", manual=bool(manual))
+        threading.Thread(target=self._check, daemon=True).start()
+        return {}
+
+    def _check(self):
+        try:
+            found = updater.check()
+            fields = ({"state": "none", "message": f"Payload {__version__} is the latest version."}
+                      if not found else
+                      {"state": "available", "version": found["version"], "notes": found["notes"]})
+            self.found = found
+        except updater.UpdateError as e:
+            fields = {"state": "error", "message": str(e)}
+        self._set_update(id=self.update["id"] + 1, **fields)
+        self.updating = False
+
+    def update_install(self):
+        with self.lock:
+            if self.busy() or self.updating:
+                raise core.PayloadError("Wait for the current copy to finish.")
+            if self.update["state"] != "available" or not self.found:
+                raise core.PayloadError("There is no update to install.")
+            self.updating = True
+            self._set_update(state="downloading", done=0, message="")
+        threading.Thread(target=self._install, daemon=True).start()
+        return {}
+
+    def _install(self):
+        folder = updater.work_folder()
+        keep = False
+        try:
+            def progress(done, total):
+                self._set_update(done=done / total if total else 0)
+            path = updater.download(self.found, folder, progress)
+            self._set_update(state="installing", done=1)
+            finish = updater.prepare(path, folder)
+            keep = sys.platform == "win32"  # the setup program is run after the app quits
+            finish(self.app_pid)
+            self._set_update(state="ready", id=self.update["id"] + 1, manual=True)
+        except updater.UpdateError as e:
+            self._set_update(state="error", id=self.update["id"] + 1, manual=True, message=str(e))
+        except Exception as e:
+            self._set_update(state="error", id=self.update["id"] + 1, manual=True,
+                             message=f"Could not install the update: {e}")
+        finally:
+            if not keep:
+                shutil.rmtree(folder, ignore_errors=True)
+            self.updating = self.update["state"] == "ready"
+
     def cancel(self):
         self.cancel_requested.set()
         return {}
@@ -164,11 +240,12 @@ class Engine:
             self.worker.join()
 
 
-COMMANDS = {"state", "save", "preview", "start", "cancel", "found"}
+COMMANDS = {"state", "save", "preview", "start", "cancel", "found", "update_check",
+            "update_install"}
 
 
 def serve(lines, out):
-    engine = Engine()
+    engine = Engine(app_pid=os.getppid())
     try:
         for line in lines:
             request_id = None

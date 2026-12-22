@@ -16,6 +16,17 @@ struct Config: Codable {
     var marker: String
     var card_names: String
     var ignore_names: String
+    var check_updates: Bool
+}
+
+struct UpdateInfo: Codable {
+    var state: String
+    var id: Int
+    var manual: Bool
+    var version: String?
+    var notes: String?
+    var message: String?
+    var done: Double?
 }
 
 struct Volume: Codable, Equatable {
@@ -44,6 +55,7 @@ struct EngineState: Codable {
     var volumes: [Volume]
     var job: Job
     var templates: [Device]
+    var update: UpdateInfo
 }
 
 struct Preview: Codable {

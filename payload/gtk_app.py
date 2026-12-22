@@ -89,10 +89,12 @@ class Window(Adw.ApplicationWindow):
         self.folder_name = ""  # a name typed in Settings, for the next offload only
         self.ready = False
         self.sequence = 0
+        self.update_seen = 0
         self._build()
         self.connect("close-request", self._on_close)
         self.load()
         self.tick()
+        GLib.timeout_add_seconds(3, lambda: self.engine.update_check() and False)
 
     # ---------------------------------------------------------------- layout
 
@@ -218,6 +220,41 @@ class Window(Adw.ApplicationWindow):
                     self.folder_name = ""
                 self.refresh_preview()
         self.show_job(state["job"])
+        self.show_update(state["update"])
+
+    def show_update(self, update):
+        if update["state"] in ("downloading", "installing"):
+            percent = int(update.get("done", 0) * 100)
+            self.say("Downloading the update… %d%%" % percent if update["state"] == "downloading"
+                     else "Installing the update…")
+        elif update["state"] == "ready":
+            self.engine.close()
+            self.get_application().quit()
+        elif update["id"] != self.update_seen and not self.running:
+            self.update_seen = update["id"]
+            if update["state"] == "available":
+                self.offer_update(update)
+            elif update["manual"] and update["state"] in ("none", "error"):
+                self.say(update["message"], "error" if update["state"] == "error" else None)
+
+    def offer_update(self, update):
+        notes = update.get("notes", "")[:600]
+        ask = Adw.AlertDialog(
+            heading=f"Payload {update['version']} is available",
+            body=f"You have {__version__}. Download and install it now? Payload will restart."
+                 + (f"\n\n{notes}" if notes else ""))
+        ask.add_response("later", "Not now")
+        ask.add_response("update", "Update")
+        ask.set_response_appearance("update", Adw.ResponseAppearance.SUGGESTED)
+
+        def answered(_, response):
+            if response == "update":
+                try:
+                    self.engine.update_install()
+                except core.PayloadError as e:
+                    self.say(str(e), "error")
+        ask.connect("response", answered)
+        ask.present(self)
 
     def show_job(self, job):
         was, self.running = self.running, job["state"] == "running"
@@ -319,6 +356,33 @@ class Window(Adw.ApplicationWindow):
         safety.add(delete)
         page.add(safety)
 
+        updates = Adw.PreferencesGroup(
+            title="Updates",
+            description="Payload only goes online to look for a new version, and never while "
+                        "copying. Nothing about you or your files is sent.")
+        check_updates = Adw.SwitchRow(title="Check for updates when Payload starts",
+                                      active=self.config["check_updates"])
+        check_now = Adw.ActionRow(title="Check now", subtitle=f"You have {__version__}")
+        check_button = Gtk.Button(label="Check", valign=Gtk.Align.CENTER)
+
+        def check_clicked(_):
+            self.engine.update_check(manual=True)
+            check_now.set_subtitle("Checking…")
+
+            def poll():
+                state = self.engine.update
+                if state["state"] == "checking":
+                    return True
+                check_now.set_subtitle(GLib.markup_escape_text(
+                    state.get("message") or f"Payload {state.get('version', '')} is available"))
+                return False
+            GLib.timeout_add(500, poll)
+        check_button.connect("clicked", check_clicked)
+        check_now.add_suffix(check_button)
+        updates.add(check_updates)
+        updates.add(check_now)
+        page.add(updates)
+
         once = Adw.PreferencesGroup(
             title="Next offload",
             description="Name the folder yourself, just this once. Leave blank for automatic.")
@@ -402,7 +466,8 @@ class Window(Adw.ApplicationWindow):
                        for name, number, pattern, skip, keep in rows]
             try:
                 self.engine.save(chosen["drive"], delete.get_active(), devices,
-                                 marker.get_text(), card_names.get_text(), ignore_names.get_text())
+                                 marker.get_text(), card_names.get_text(), ignore_names.get_text(),
+                                 check_updates.get_active())
             except (core.PayloadError, OSError) as problem:
                 error.set_text(str(problem))
                 return

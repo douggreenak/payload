@@ -32,7 +32,8 @@ with tempfile.TemporaryDirectory() as work:
                                                   {"name": "RC Plane", "next": 4},
                                                   {"name": "FPV Drone", "next": 7},
                                                   {"name": "Canon", "next": 2}]}))
-        env = {**os.environ, "PAYLOAD_CONFIG": str(config), "PAYLOAD_UITEST": str(out)}
+        env = {**os.environ, "PAYLOAD_CONFIG": str(config), "PAYLOAD_UITEST": str(out),
+               "PAYLOAD_UPDATES": "off"}
         # The sandbox profile is inherited by the engine the app starts.
         subprocess.run(["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)",
                         str(app / "Contents/MacOS/Payload")], env=env, check=True, timeout=480)

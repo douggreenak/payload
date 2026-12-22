@@ -1,8 +1,7 @@
-Payload 2.2 has no built-in gear.
+Payload 2.3 can update itself.
 
-- **Starts empty:** a new install has no devices. **Add common devices** in Settings adds DJI Mini 2, RC Plane, FPV Drone and Canon. Your existing devices are kept.
-- **Card detection:** name drives that should always count as cards, or never be listed.
-- **Copy tag:** change the ` (INCOMPLETE)` text added to a folder while it copies. Old tags are still recognised.
-- Copy verification is unchanged and always on.
+- **Update check:** at startup Payload looks for a newer release on GitHub, and asks before doing anything. It never checks during a copy and sends nothing about you or your files.
+- **One-click update:** the download is verified against the release checksums, installed, and Payload restarts. Mac replaces the app, Windows runs the setup quietly, Linux installs the .deb with apt.
+- **Settings → Updates:** turn the check off or run it now.
 
 The Mac and Windows apps are not code-signed. See the README for how to open them the first time.

@@ -28,6 +28,7 @@ with tempfile.TemporaryDirectory() as work:
         config.write_text(json.dumps({"destination": str(drive.path), "delete_after": True,
                                       "devices": [{"name": "DJI Mini 2", "next": 13}]}))
         os.environ["PAYLOAD_CONFIG"] = str(config)
+        os.environ["PAYLOAD_UPDATES"] = "off"
 
         from gi.repository import Gio, GLib
         from payload import gtk_app

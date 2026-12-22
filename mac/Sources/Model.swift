@@ -25,6 +25,9 @@ final class Model: ObservableObject {
     @Published var cardNames = ""
     @Published var ignoreNames = ""
     @Published var templates: [Device] = []
+    @Published var checkUpdates = true
+    @Published var updateNote = ""
+    private var updateSeen = 0
 
     private var sequence = 0
     private var loaded = false
@@ -36,9 +39,50 @@ final class Model: ObservableObject {
             return
         }
         Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            _ = try? await engine.send("update_check", as: Empty.self)
+        }
+        Task {
             while true {
                 await refresh()
                 try? await Task.sleep(nanoseconds: running ? 300_000_000 : 2_000_000_000)
+            }
+        }
+    }
+
+    func checkNow() {
+        updateNote = "Checking…"
+        Task { _ = try? await engine.send("update_check", ["manual": true], as: Empty.self) }
+    }
+
+    private func offerUpdate(_ update: UpdateInfo) {
+        switch update.state {
+        case "downloading":
+            say("Downloading the update… \(Int((update.done ?? 0) * 100))%", good: true)
+        case "installing":
+            say("Installing the update…", good: true)
+        case "ready":
+            NSApp.terminate(nil)
+        default:
+            guard update.id != updateSeen, !running else { return }
+            updateSeen = update.id
+            if let note = update.message, update.manual { updateNote = note }
+            if update.state == "available" {
+                updateNote = "Payload \(update.version ?? "") is available"
+                let alert = NSAlert()
+                alert.messageText = "Payload \(update.version ?? "") is available"
+                alert.informativeText = "You have \(version). Download and install it now? Payload will restart."
+                    + ((update.notes ?? "").isEmpty ? "" : "\n\n" + String((update.notes ?? "").prefix(600)))
+                alert.addButton(withTitle: "Update")
+                alert.addButton(withTitle: "Not Now")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    Task {
+                        do { _ = try await engine.send("update_install", as: Empty.self) }
+                        catch { say(error.localizedDescription) }
+                    }
+                }
+            } else if update.manual && update.state == "error" {
+                say(update.message ?? "")
             }
         }
     }
@@ -70,6 +114,7 @@ final class Model: ObservableObject {
                 }
             }
             show(state.job)
+            offerUpdate(state.update)
         } catch {
             say(error.localizedDescription)
         }
@@ -80,6 +125,7 @@ final class Model: ObservableObject {
         marker = config.marker
         cardNames = config.card_names
         ignoreNames = config.ignore_names
+        checkUpdates = config.check_updates
         if !devices.contains(where: { $0.name == device }) { device = "" }
     }
 
@@ -108,6 +154,7 @@ final class Model: ObservableObject {
             "marker": marker,
             "card_names": cardNames,
             "ignore_names": ignoreNames,
+            "check_updates": checkUpdates,
             "devices": (list ?? devices).map {
                 ["name": $0.name, "next": $0.next, "pattern": $0.pattern, "skip": $0.skip,
                  "keep_folders": $0.keep_folders] as [String: Any]
