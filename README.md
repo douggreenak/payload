@@ -15,9 +15,9 @@ check for a new version.
 Point **Learn** at a folder of sorted footage. It groups the files by how they are
 named, fills in the device from your folder names, and you confirm.
 
-| Linux | macOS |
-|---|---|
-| ![Linux, Learn](docs/screenshots/linux-learn.png) | ![macOS, Learn](docs/screenshots/macos-learn.png) |
+| macOS | Windows | Linux |
+|---|---|---|
+| ![macOS, Learn](docs/screenshots/macos-learn.png) | ![Windows, Learn](docs/screenshots/windows-learn.png) | ![Linux, Learn](docs/screenshots/linux-learn.png) |
 
 ### Ready to offload: where the files go
 
