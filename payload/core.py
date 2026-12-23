@@ -49,6 +49,7 @@ DEFAULT_CONFIG = {
     "ignore_names": "",        # drives whose name has one of these words are never listed
     "check_updates": True,     # look for a newer Payload when the app starts
     "learned": {},             # {device: [file name styles]} remembered from offloads
+    "taught": {},              # the same, confirmed by the user with Learn; wins over guesses
 }
 
 
@@ -301,7 +302,8 @@ def preview(source, destination, device, devices=(), override=""):
             "free": shutil.disk_usage(destination).free}
 
 
-def plan_all(source, destination, devices, device="", assign=None, learned=None, override=""):
+def plan_all(source, destination, devices, device="", assign=None, learned=None, override="",
+             taught=None):
     """Sort a card into groups of like files, give each group a device, and plan one
     new folder per device. Nothing is changed.
 
@@ -319,7 +321,7 @@ def plan_all(source, destination, devices, device="", assign=None, learned=None,
                                   {"sample": f[0].name, "files": []})
         group["files"].append(f)
     guess = recognize.classify({k: g["sample"] for k, g in groups.items()}, devices,
-                               learned or {}, recognize.from_drive(destination, devices, MANIFEST))
+                               learned or {}, recognize.from_drive(destination, devices, MANIFEST), taught)
     shown, batches = [], {}
     for k in sorted(groups, key=lambda k: (-len(groups[k]["files"]), k)):
         g, found = groups[k], guess[k]

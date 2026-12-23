@@ -260,6 +260,10 @@ class Window(Adw.ApplicationWindow):
         edit.connect("clicked", lambda _: self.open_settings())
         header.pack_end(edit)
         self.edit_button = edit
+        learn = Gtk.Button(label="Learn", tooltip_text="Set up devices from a folder of footage")
+        learn.connect("clicked", lambda _: self.open_learn())
+        header.pack_start(learn)
+        self.learn_button = learn
 
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=18,
                        margin_bottom=18, margin_start=12, margin_end=12)
@@ -425,7 +429,8 @@ class Window(Adw.ApplicationWindow):
         was, self.running = self.running, job["state"] == "running"
         self.job_box.set_visible(self.running)
         self.go.set_visible(not self.running)
-        for widget in (self.device_box, self.places, self.edit_button, self.flow):
+        for widget in (self.device_box, self.places, self.edit_button, self.learn_button,
+                       self.flow):
             widget.set_sensitive(not self.running)
         if self.running:
             self.summary.set_text("Do not unplug the card or the drive.")
@@ -461,7 +466,8 @@ class Window(Adw.ApplicationWindow):
         if self.running:
             return
         if self.config and not self.config["devices"]:
-            self.summary.set_text("No devices yet. Open Settings and add one.")
+            self.summary.set_text("No devices yet. Press Learn and pick the folder your footage is in, "
+                                  "or add one in Settings.")
             return
         if not (self.config and self.card.path and self.config["destination"]):
             self.flow.set_visible(False)
@@ -495,6 +501,92 @@ class Window(Adw.ApplicationWindow):
             return
         self.running = True  # so a very quick job still reports its result
         self.show_job(self.engine.job)
+
+    # ---------------------------------------------------------------- learning
+
+    def open_learn(self):
+        choose_folder(self, "Choose a folder that holds footage you have sorted before", self.learn_from)
+
+    def learn_from(self, folder):
+        self.say("Looking through the folder…")
+
+        def show(found, error):
+            self.say(error or "", "error" if error else None)
+            if found:
+                self.show_learned(folder, found)
+        in_background(lambda: self.engine.learn_scan(folder), show)
+
+    def show_learned(self, folder, found):
+        """One row for each kind of file name, with the device it seems to belong to."""
+        dialog = Adw.Dialog(title="Learn", content_width=580, content_height=640)
+        self.learn_dialog = dialog
+        page = Adw.PreferencesPage()
+        group = Adw.PreferencesGroup(title="What recorded these?",
+                                     description=GLib.markup_escape_text(found["text"]))
+        page.add(group)
+        entries = []
+        for row in found["rows"]:
+            about = f"{files_text(row['count'])} · {row['types']} · in {row['folders']}"
+            if row["also"]:
+                about += f"\nAlso used by {row['also']}, so Payload will ask when both are possible."
+            line = Adw.ActionRow(title=GLib.markup_escape_text(row["label"]),
+                                 subtitle=GLib.markup_escape_text(about),
+                                 subtitle_lines=3, title_lines=1)
+            entry = Gtk.Entry(text=row["device"], placeholder_text="Ignore", width_chars=14,
+                              valign=Gtk.Align.CENTER)
+            pick = Gtk.MenuButton(valign=Gtk.Align.CENTER, tooltip_text="Choose a device")
+            choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            popover = Gtk.Popover(child=choices)
+            for name in ["", *found["names"]]:
+                button = Gtk.Button(label=name or "Ignore", css_classes=["flat"])
+
+                def chosen(_, name=name, entry=entry, popover=popover):
+                    entry.set_text(name)
+                    popover.popdown()
+                button.connect("clicked", chosen)
+                choices.append(button)
+            pick.set_popover(popover)
+            line.add_suffix(entry)
+            line.add_suffix(pick)
+            group.add(line)
+            entries.append((entry, row))
+
+        error = self._label()
+        error.add_css_class("error")
+        save = Gtk.Button(label="Save", sensitive=bool(entries))
+        save.add_css_class("suggested-action")
+        self.learn_save = save
+
+        def commit(_):
+            answers = [{"keys": row["keys"], "device": entry.get_text(), "suggested": row["device"]}
+                       for entry, row in entries]
+            try:
+                message = self.engine.learn_apply(folder, answers)["message"]
+            except (core.PayloadError, OSError) as problem:
+                error.set_text(str(problem))
+                return
+            self.config = core.load_config()
+            self.assign = {}
+            self.loading = True
+            self.drive.show(self.config["destination"])
+            self.loading = False
+            self.draw_devices()
+            self.say(message, "success")
+            self.refresh_preview()
+            dialog.close()
+        save.connect("clicked", commit)
+
+        foot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=8,
+                       margin_bottom=12, margin_start=12, margin_end=12)
+        foot.append(error)
+        save.set_halign(Gtk.Align.CENTER)
+        save.add_css_class("pill")
+        foot.append(save)
+        view = Adw.ToolbarView(content=page)
+        view.add_top_bar(Adw.HeaderBar())
+        view.add_bottom_bar(foot)
+        dialog.set_child(view)
+        dialog.present(self)
 
     # ---------------------------------------------------------------- devices
 

@@ -44,7 +44,8 @@ with tempfile.TemporaryDirectory() as work:
                                                   {"name": "Canon", "next": 2}]}))
         process = subprocess.Popen([str(app / "Payload.exe")],
                                    env={**os.environ, "PAYLOAD_CONFIG": str(config),
-                                        "PAYLOAD_UPDATES": "off"})
+                                        "PAYLOAD_UPDATES": "off",
+                                        "PAYLOAD_UITEST_LEARN": str(drive.path)})
         done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                                str(Path(__file__).with_name("ui_windows.ps1")),
                                "-AppId", str(process.pid), "-Out", str(out)],

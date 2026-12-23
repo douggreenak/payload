@@ -553,5 +553,96 @@ class EngineTests(Base):
         self.assertEqual(app.job["state"], "done")
 
 
+class LearnTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.app = engine.Engine()
+
+    def sorted_drive(self, *names):
+        for name in names:
+            (self.drive / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.drive / name).write_bytes(b"x")
+
+    def scan(self, folder=None):
+        rows = self.app.learn_scan(str(folder or self.drive))["rows"]
+        return {r["label"]: r for r in rows}
+
+    def answers(self, rows, **rename):
+        return [{"keys": r["keys"], "device": rename.get(r["device"].replace(" ", "_"), r["device"]),
+                 "suggested": r["device"]} for r in rows.values()]
+
+    def test_suggests_devices_from_numbered_folders(self):
+        self.sorted_drive("DJI Drone 12/DJI_0001.MP4", "DJI Drone 13/DCIM/100MEDIA/DJI_0002.JPG",
+                          "2025/2025-06-01_Canon_041/IMG_0001.CR3", "Canon_042/MVI_0002.MP4",
+                          "Canon_042/final edit.mp4", "Canon_042/notes.txt", "Canon_042/.hidden.mp4")
+        rows = self.scan()
+        self.assertEqual(rows["DJI_####"]["device"], "DJI Drone")
+        self.assertEqual((rows["DJI_####"]["count"], rows["DJI_####"]["types"]), (2, "JPG, MP4"))
+        self.assertEqual(rows["IMG_####"]["device"], "Canon")
+        self.assertEqual(rows["MVI_####"]["device"], "Canon")
+        # an edit, left for the user
+        self.assertEqual((rows["FINAL EDIT"]["device"], rows["FINAL EDIT"]["also"]), ("", ""))
+        self.assertEqual(len(rows), 4)
+
+    def test_suggests_devices_from_hand_sorted_examples(self):
+        self.sorted_drive("Mavic 3/DJI_0001.MP4", "Sony/C0001.MP4", "Sony/raw/C0002.MP4")
+        rows = self.scan()
+        self.assertEqual({r["device"] for r in rows.values()}, {"Mavic 3", "Sony"})
+
+    def test_pointing_at_one_numbered_folder(self):
+        self.sorted_drive("DJI Mini 2 12/DJI_0001.MP4")
+        self.assertEqual(self.scan(self.drive / "DJI Mini 2 12")["DJI_####"]["device"], "DJI Mini 2")
+
+    def test_learning_creates_devices_that_then_recognise_a_card(self):
+        self.sorted_drive("DJI Drone 12/DJI_0001.MP4", "Canon 7/IMG_0001.CR3")
+        self.app.save(str(self.drive), True, [])
+        reply = self.app.learn_apply(str(self.drive), self.answers(self.scan()))
+        self.assertIn("Added", reply["message"])
+        self.assertEqual({d["name"] for d in core.load_config()["devices"]}, {"DJI Drone", "Canon"})
+        self.put("DCIM/100X/DJI_0009.MP4")
+        self.put("DCIM/100X/IMG_0009.CR3")
+        folders = self.app.preview(str(self.card))["flow"]["folders"]
+        self.assertEqual({f["folder"] for f in folders}, {"DJI Drone 13", "Canon 8"})
+
+    def test_renaming_a_suggestion_keeps_the_numbering(self):
+        self.sorted_drive("DJI Drone 13/DJI_0001.MP4")
+        self.app.save(str(self.drive), True, [])
+        self.app.learn_apply(str(self.drive), self.answers(self.scan(), DJI_Drone="Mini 2"))
+        self.put("DCIM/100X/DJI_0009.MP4")
+        preview = self.app.preview(str(self.card))
+        self.assertEqual((preview["flow"]["folders"][0]["device"], preview["folder"]),
+                         ("Mini 2", "DJI Drone 14"))
+
+    def test_what_was_taught_beats_the_drive_until_overridden(self):
+        # The same names sit in two devices' folders, but the user says they are the Mini's.
+        self.sorted_drive("Mini 1/DJI_0001.MP4", "Mini 2/DJI_0002.MP4", "Air 1/DJI_0003.MP4")
+        self.app.save(str(self.drive), True, [{"name": "Mini"}, {"name": "Air"}])
+        self.app.learn_apply(str(self.drive), [{"keys": ["DJI_#|.MP4"], "device": "Mini"}])
+        self.put("DCIM/100X/DJI_0009.MP4")
+        self.assertEqual(self.app.preview(str(self.card))["flow"]["groups"][0]["device"], "Mini")
+        self.app.start(str(self.card), assign={"DJI_#|.MP4": "Air"})
+        self.app.worker.join()
+        self.assertEqual(core.load_config()["taught"]["Mini"], [])
+        self.put("DCIM/100X/DJI_0010.MP4")
+        self.assertEqual(self.app.preview(str(self.card))["flow"]["groups"][0]["how"], "ambiguous")
+
+    def test_saving_settings_keeps_what_was_taught(self):
+        self.app.learn_apply(str(self.drive), [{"keys": ["GH#|.MP4"], "device": "GoPro"}])
+        self.app.save(str(self.drive), True, [{"name": "GoPro"}])
+        self.assertEqual(core.load_config()["taught"], {"GoPro": ["GH#|.MP4"]})
+
+    def test_a_folder_of_examples_becomes_the_drive_when_none_is_chosen(self):
+        self.sorted_drive("Canon 7/IMG_0001.CR3")
+        self.app.learn_apply(str(self.drive), self.answers(self.scan()))
+        self.assertEqual(core.load_config()["destination"], str(self.drive))
+
+    def test_refuses_nothing_chosen_and_missing_folders(self):
+        with self.assertRaises(core.PayloadError):
+            self.app.learn_apply(str(self.drive), [{"keys": ["A#|.MP4"], "device": " "}])
+        with self.assertRaises(core.PayloadError):
+            self.app.learn_scan(str(self.drive / "nope"))
+        self.assertEqual(self.app.learn_scan(str(self.drive))["rows"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

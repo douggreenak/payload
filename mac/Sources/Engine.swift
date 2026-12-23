@@ -95,6 +95,26 @@ struct Found: Codable {
     var text: String
 }
 
+struct LearnRow: Codable {
+    var label: String
+    var types: String
+    var count: Int
+    var folders: String
+    var keys: [String]
+    var device: String
+    var also: String
+}
+
+struct LearnScan: Codable {
+    var rows: [LearnRow]
+    var names: [String]
+    var text: String
+}
+
+struct Learned: Codable {
+    var message: String
+}
+
 struct Empty: Codable {}
 
 struct EngineError: LocalizedError {

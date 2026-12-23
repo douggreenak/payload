@@ -16,7 +16,7 @@ import threading
 import shutil
 from pathlib import Path
 
-from payload import __version__, core, patterns, recognize, updater
+from payload import __version__, core, learn, patterns, recognize, updater
 
 
 def size_text(n):
@@ -78,7 +78,7 @@ class Engine:
                               "marker": core.clean_marker(pick(marker, "marker")),
                               "card_names": pick(card_names, "card_names"),
                               "ignore_names": pick(ignore_names, "ignore_names"),
-                              "learned": old["learned"],
+                              "learned": old["learned"], "taught": old["taught"],
                               "check_updates": old["check_updates"] if check_updates is None
                               else bool(check_updates)})
         return {}
@@ -105,14 +105,27 @@ class Engine:
         return {"text": "Already on the drive: "
                         + ", ".join(f"{style} (up to {n})" for style, n in styles)}
 
+    def learn_scan(self, folder):
+        """Suggest a device for each kind of file name found under a folder."""
+        return learn.scan(folder, core.load_config())
+
+    def learn_apply(self, folder, rows):
+        with self.lock:
+            if self.busy():
+                raise core.PayloadError("Wait for the current copy to finish.")
+            config = core.load_config()
+            message = learn.apply(config, folder, rows)
+            core.save_config(config)
+        return {"message": message}
+
     def _plan(self, config, source, device, folder, assign):
         return core.plan_all(source, config["destination"], config["devices"], device or "",
-                             assign or {}, config["learned"], folder)
+                             assign or {}, config["learned"], folder, config["taught"])
 
     def preview(self, source, device="", folder="", assign=None):
         config = core.load_config()
         if not config["devices"]:
-            raise core.PayloadError("Add a device in Settings first.")
+            raise core.PayloadError("Press Learn, or add a device in Settings.")
         flow = self._plan(config, source, device, folder, assign)
         count = sum(f["count"] for f in flow["folders"])
         # The list of every file path stays inside the engine; a card can hold thousands.
@@ -192,6 +205,10 @@ class Engine:
                     device["next"] = result["number"] + 1
                 keys = {g["key"] for g in flow["groups"] if g["device"] == device["name"]}
                 recognize.remember(config["learned"], device["name"], keys)
+                # Sending files somewhere other than what was taught takes that lesson back.
+                for other, taught in config["taught"].items():
+                    if other != device["name"]:
+                        config["taught"][other] = [k for k in taught if k not in keys]
                 self._save_progress(config, result)
         except core.PayloadError as e:
             text = str(e)
@@ -295,7 +312,7 @@ class Engine:
 
 
 COMMANDS = {"state", "save", "preview", "start", "cancel", "found", "update_check",
-            "update_install"}
+            "update_install", "learn_scan", "learn_apply"}
 
 
 def serve(lines, out):

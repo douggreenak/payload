@@ -8,8 +8,9 @@ name with the digits kept, DJI_####.MP4, from label_for().
 
 Where the keys come from, strongest first:
   1. rules the user wrote for a device, such as "DJI_* *.LRF"
-  2. keys remembered from earlier offloads
-  3. keys found in the device's folders already on the external drive
+  2. keys the user taught with Learn
+  3. keys remembered from earlier offloads
+  4. keys found in the device's folders already on the external drive
 """
 
 import fnmatch
@@ -84,12 +85,13 @@ def from_drive(destination, devices, manifest):
     return found
 
 
-def classify(groups, devices, learned, drive):
+def classify(groups, devices, learned, drive, taught=None):
     """Decide a device for each group.
 
     groups  {key: first file name}
     learned {device: [keys]} remembered from earlier offloads
     drive   {device: keys} from from_drive()
+    taught  {device: [keys]} the user confirmed with Learn
     Returns {key: {"device": name or None, "how": code, "candidates": [names]}}.
     """
     names = {d["name"] for d in devices}
@@ -99,10 +101,12 @@ def classify(groups, devices, learned, drive):
     result = {}
     for group_key, sample in groups.items():
         shape, ext = group_key.split("|", 1)
+        told = [d["name"] for d in devices if group_key in (taught or {}).get(d["name"], ())]
         steps = [
             ("rule", [d["name"] for d in devices
                       if any(fnmatch.fnmatch(sample.lower(), g.lower())
                              for g in words(d.get("recognise")))]),
+            ("learned", told),
             ("learned", [n for n in names if group_key in seen[n][0]]),
             ("style", [n for n in names if shape in seen[n][1]]),
             ("type", [n for n in names if ext in seen[n][2]]),

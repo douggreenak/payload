@@ -41,6 +41,7 @@ struct ContentView: View {
         }
         .frame(minWidth: 560, minHeight: 520)
         .sheet(isPresented: $model.editing) { DeviceEditor(model: model) }
+        .sheet(item: $model.lesson) { LearnView(model: model, lesson: $0) }
     }
 
     private var footer: some View {
@@ -68,6 +69,8 @@ struct ContentView: View {
             HStack {
                 Text("Payload \(model.version)").font(.caption).foregroundStyle(.tertiary)
                 Spacer()
+                Button("Learn…") { model.learn() }.disabled(model.running)
+                    .help("Set up devices from a folder of footage")
                 Button("Settings…") { model.editing = true }.disabled(model.running)
             }
         }
@@ -265,6 +268,78 @@ struct DeviceEditor: View {
     }
 }
 
+
+/// One row for each kind of file name, with the device it seems to belong to.
+struct LearnView: View {
+    @ObservedObject var model: Model
+    let lesson: Model.Lesson
+    @State private var answers: [String]
+    @State private var error = ""
+
+    init(model: Model, lesson: Model.Lesson) {
+        self.model = model
+        self.lesson = lesson
+        _answers = State(initialValue: lesson.scan.rows.map(\.device))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("What recorded these?").font(.title2.bold())
+            Text(lesson.scan.text).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(lesson.scan.rows.indices, id: \.self) { row($0) }
+                }
+                .padding(.trailing, 8)
+            }
+            .frame(height: 420)
+            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Cancel") { model.lesson = nil }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    Task {
+                        if let problem = await model.teach(lesson, answers) { error = problem }
+                        else { model.lesson = nil }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(lesson.scan.rows.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 540)
+    }
+
+    private func row(_ i: Int) -> some View {
+        let found = lesson.scan.rows[i]
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(found.label).font(.headline).lineLimit(1).truncationMode(.middle)
+                Text("\(found.count.formatted()) \(found.count == 1 ? "file" : "files") · \(found.types) · in \(found.folders)")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                if !found.also.isEmpty {
+                    Text("Also used by \(found.also), so Payload will ask when both are possible.")
+                        .font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            TextField("Device", text: $answers[i], prompt: Text("Ignore"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 130)
+            Menu("") {
+                Button("Ignore") { answers[i] = "" }
+                ForEach(lesson.scan.names, id: \.self) { name in Button(name) { answers[i] = name } }
+            }
+            .frame(width: 30)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+    }
+}
 
 private let palette: [Color] = [
     Color(red: 0.21, green: 0.52, blue: 0.89), Color(red: 0.90, green: 0.38, blue: 0.0),

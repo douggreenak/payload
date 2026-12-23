@@ -7,7 +7,10 @@
             <StackPanel Spacing="12" Padding="24" MaxWidth="640">
                 <Grid>
                     <TextBlock Text="Payload" Style="{StaticResource TitleTextBlockStyle}" />
-                    <Button x:Name="SettingsButton" Content="Settings" HorizontalAlignment="Right" Click="OpenSettings" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                        <Button x:Name="LearnButton" Content="Learn" Click="Learn" ToolTipService.ToolTip="Set up devices from a folder of footage" />
+                        <Button x:Name="SettingsButton" Content="Settings" Click="OpenSettings" />
+                    </StackPanel>
                 </Grid>
 
                 <TextBlock Text="Which device recorded this card?" Style="{StaticResource BodyStrongTextBlockStyle}" />

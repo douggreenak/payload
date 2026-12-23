@@ -23,6 +23,13 @@ final class Model: ObservableObject {
     @Published var message = ""
     @Published var messageIsGood = false
     @Published var editing = false
+    @Published var lesson: Lesson?
+
+    struct Lesson: Identifiable {
+        let id = UUID()
+        var folder: String
+        var scan: LearnScan
+    }
     @Published var marker = " (INCOMPLETE)"
     @Published var cardNames = ""
     @Published var ignoreNames = ""
@@ -185,13 +192,50 @@ final class Model: ObservableObject {
         }
     }
 
+    func learn() {
+        guard let folder = chooseFolder("Choose a folder that holds footage you have sorted before") else { return }
+        learn(from: folder)
+    }
+
+    func learn(from folder: String) {
+        say("Looking through the folder…", good: true)
+        Task {
+            do {
+                let scan = try await engine.send("learn_scan", ["folder": folder], as: LearnScan.self)
+                say("")
+                lesson = Lesson(folder: folder, scan: scan)
+            } catch {
+                say(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Returns what went wrong, or nil.
+    func teach(_ lesson: Lesson, _ answers: [String]) async -> String? {
+        do {
+            let rows = zip(lesson.scan.rows, answers).map {
+                ["keys": $0.keys, "device": $1, "suggested": $0.device] as [String: Any]
+            }
+            let reply = try await engine.send("learn_apply", ["folder": lesson.folder, "rows": rows], as: Learned.self)
+            let config = try await engine.send("state", as: EngineState.self).config
+            take(config)
+            destination = config.destination
+            assign = [:]
+            say(reply.message, good: true)
+            updatePreview()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     func updatePreview() {
         sequence += 1
         let mine = sequence
         ready = false
         if running { return }
         if devices.isEmpty {
-            summary = "No devices yet. Open Settings and add one."
+            summary = "No devices yet. Press Learn and pick the folder your footage is in, or add one in Settings."
             return
         }
         if source.isEmpty || destination.isEmpty {

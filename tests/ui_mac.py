@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as work:
                                                   {"name": "FPV Drone", "next": 7},
                                                   {"name": "Canon", "next": 2}]}))
         env = {**os.environ, "PAYLOAD_CONFIG": str(config), "PAYLOAD_UITEST": str(out),
-               "PAYLOAD_UPDATES": "off",
+               "PAYLOAD_UPDATES": "off", "PAYLOAD_UITEST_LEARN": str(drive.path),
                "PAYLOAD_UITEST_DEVICE": ""}  # "": let Payload recognise each file
         # The sandbox profile is inherited by the engine the app starts.
         subprocess.run(["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)",
@@ -40,6 +40,8 @@ with tempfile.TemporaryDirectory() as work:
         report = json.loads((out / "result.json").read_text())
         print(report)
         check(report["ok"], "the app offloaded the card with networking denied")
+        check(report.get("learn_error") == "" and report.get("learned", "").startswith("Learned"),
+              "learned the devices from the drive")
         check_mixed(drive.path, hashes)
         check(not [p for p in (card.path / "DCIM").rglob("*") if p.is_file()], "card is empty")
     finally:

@@ -28,6 +28,9 @@ public record FlowFolder(string device, string folder, int count, double bytes, 
 public record FlowInfo(List<FlowGroup> groups, List<FlowFolder> folders, int left, int unassigned);
 public record Preview(string text, int count, bool ready, FlowInfo flow);
 public record Found(string text);
+public record LearnRow(string label, string types, int count, string folders, List<string> keys, string device, string also);
+public record LearnScan(List<LearnRow> rows, List<string> names, string text);
+public record Learned(string message);
 
 public sealed class EngineException : Exception
 {

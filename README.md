@@ -10,6 +10,15 @@ check for a new version.
 
 ## Screenshots
 
+### Learn: set it up from footage you already have
+
+Point **Learn** at a folder of sorted footage. It groups the files by how they are
+named, fills in the device from your folder names, and you confirm.
+
+| Linux | macOS |
+|---|---|
+| ![Linux, Learn](docs/screenshots/linux-learn.png) | ![macOS, Learn](docs/screenshots/macos-learn.png) |
+
 ### Ready to offload: where the files go
 
 Files are grouped by how they are named. Each group is shown with the device it
@@ -75,6 +84,24 @@ The Mac app is not notarized. The first time, macOS will block it: open
 **System Settings → Privacy & Security** and choose **Open Anyway**. When macOS
 asks whether Payload may access removable volumes, choose **Allow**.
 
+## First-time setup
+
+1. Plug in the external drive and press **Learn**.
+2. Choose the folder that holds your footage (the drive itself is fine).
+3. Payload lists each kind of file name it found, with the device it thinks
+   recorded it. Correct any that are wrong, leave a box empty to ignore it, and
+   press **Save**.
+
+It creates any devices that are missing, and remembers which names are theirs.
+If no external drive folder is chosen yet and the folder you picked is on another
+drive and holds numbered folders, it becomes the external drive folder. You can
+press Learn again at any time, for example after buying a camera.
+
+Where folders are not numbered, name one folder per device (`Mavic 3`, `Sony`),
+put a few files in each and point Learn at the folder that holds them. If you give
+a device a different name from its folders, its new folders still follow the
+existing ones (`DJI Drone 14` after `DJI Drone 13`).
+
 ## Use
 
 1. Insert the card. If it is the only card detected, it is selected for you.
@@ -97,11 +124,12 @@ device that has recorded files like it before, and every device gets its own
 next-numbered folder. A card with a Mini 2 and a Canon on it becomes
 `DJI Mini 2 13` and `Canon 8` in one offload.
 
-It learns from three places, strongest first:
+It learns from four places, strongest first:
 
 1. Rules you write for a device (Settings → the device → **Always recognise files named**, for example `DJI_* *.LRF`).
-2. Earlier offloads: every offload teaches it which device a group belongs to.
-3. The files already in each device's folders on the external drive, so it can
+2. What you told it with **Learn**.
+3. Earlier offloads: every offload teaches it which device a group belongs to.
+4. The files already in each device's folders on the external drive, so it can
    recognise your devices the first time it sees the drive.
 
 When it can't tell (a new kind of file, or two devices that name files alike,
@@ -118,8 +146,8 @@ under **Settings**: other card or drive folders, whether to delete after
 verifying, update checks, a one-time folder name, the folder names below and each
 device's recognition rule.
 
-Nothing about your gear is built in. A new install starts with no devices; **Add
-common devices** in Settings adds the usual four. Under **Advanced** you can change
+Nothing about your gear is built in. A new install starts with no devices; press
+**Learn**, or use **Add common devices** in Settings for the usual four. Under **Advanced** you can change
 the tag put on a folder while it is still copying (default `(INCOMPLETE)`), name
 drives that should always count as cards (for example `EOS`), and name drives
 that should never be listed (for example `Backup`). Copy verification stays on

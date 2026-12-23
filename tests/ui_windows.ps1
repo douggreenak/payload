@@ -42,6 +42,15 @@ function Shot($name) {
 ById "DeviceAuto" | Out-Null
 $go = ById "OffloadButton"
 Wait-For "the Offload button" { $go.Current.IsEnabled } | Out-Null
+(ById "LearnButton").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+$save = Wait-For "the Learn dialog" { Find $ui::NameProperty "Save" }
+ById "Learn0" | Out-Null
+Shot "windows-learn.png"
+$save.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+Wait-For "the lesson to be saved" { (Text "Message") -like "Learned*" } | Out-Null
+"message: $(Text 'Message')"
+Start-Sleep -Seconds 2
+Wait-For "the Offload button again" { $go.Current.IsEnabled } | Out-Null
 "summary: $(Text 'Summary')"
 Shot "windows-ready.png"
 $go.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()

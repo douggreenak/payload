@@ -15,6 +15,17 @@ struct SelfTest {
         if await wait({ !model.devices.isEmpty && !model.source.isEmpty }) {
             report["source"] = model.source
             log("card detected")
+            if let examples = ProcessInfo.processInfo.environment["PAYLOAD_UITEST_LEARN"] {
+                model.learn(from: examples)
+                if await wait({ model.lesson != nil && window.attachedSheet != nil }), let lesson = model.lesson {
+                    report["learn_rows"] = lesson.scan.rows.map { "\($0.label)=\($0.device)" }
+                    await snapshot("mac-learn.png", of: window.attachedSheet)
+                    report["learn_error"] = await model.teach(lesson, lesson.scan.rows.map(\.device)) ?? ""
+                    model.lesson = nil
+                    _ = await wait({ window.attachedSheet == nil })
+                    report["learned"] = model.message
+                }
+            }
             model.device = device
             model.updatePreview()
             if await wait({ model.ready }) {

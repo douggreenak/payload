@@ -1,10 +1,9 @@
-Payload 2.4.1 handles big cards better.
+Payload 2.5.0 is quicker to set up.
 
-- **Many file groups:** the "Where the files go" map scrolls and switches to shorter rows when a card has more than six groups, so Offload never gets pushed off screen. It shows how many groups and files there are.
-- **Big numbers:** file counts have thousands separators and sizes go up to TB.
-- **Faster, lighter previews:** only a summary of the plan goes to the app, not every file path. A 20,000-file card previews in under a second.
-- File names that differ only in the number of digits (IMG_9999, IMG_10000) now stay in one group.
+- **Learn button:** point it at a folder of footage you have already sorted (such as your external drive). It groups the files by how they are named, fills in which device recorded each kind from your folder names, and you confirm or correct it.
+- Devices that are missing are created for you, and what you confirm outranks Payload's own guesses.
+- Renaming a suggested device keeps your existing folder numbering.
 
-Everything in 2.4.0 (device recognition, the map, self-update) is included.
+Everything in 2.4 (device recognition, the map, self-update, large cards) is included.
 
 The Mac and Windows apps are not code-signed. See the README for how to open them the first time.

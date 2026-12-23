@@ -397,7 +397,7 @@ public sealed partial class MainWindow : Window
         if (running) return;
         if (config.devices.Count == 0)
         {
-            Summary.Text = "No devices yet. Open Settings and add one.";
+            Summary.Text = "No devices yet. Press Learn and pick the folder your footage is in, or add one in Settings.";
             return;
         }
         if (source == "" || config.destination == "")
@@ -436,7 +436,7 @@ public sealed partial class MainWindow : Window
         JobPanel.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         FlowHost.IsHitTestVisible = !running;
         OffloadButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
-        foreach (var control in new Control[] { CardBox, DriveBox, SettingsButton }
+        foreach (var control in new Control[] { CardBox, DriveBox, LearnButton, SettingsButton }
                      .Concat(DeviceGrid.Children.OfType<Control>()))
             control.IsEnabled = !running;
         if (running)
@@ -481,6 +481,96 @@ public sealed partial class MainWindow : Window
     {
         try { await engine.Send("cancel"); }
         catch (EngineException error) { Say(error.Message, false); }
+    }
+
+    private async void Learn(object sender, RoutedEventArgs e)
+    {
+        // Automated tests cannot work the system folder picker.
+        var chosen = Environment.GetEnvironmentVariable("PAYLOAD_UITEST_LEARN") ?? await ChooseFolder();
+        if (chosen is null) return;
+        Say("Looking through the folder…", true);
+        LearnScan scan;
+        try { scan = await engine.Send<LearnScan>("learn_scan", new() { ["folder"] = chosen }); }
+        catch (EngineException problem) { Say(problem.Message, false); return; }
+        Say("", true);
+
+        // One row for each kind of file name, with the device it seems to belong to.
+        var panel = new StackPanel { Spacing = 8, MinWidth = 440 };
+        panel.Children.Add(new TextBlock { Text = scan.text, TextWrapping = TextWrapping.Wrap, Opacity = 0.7 });
+        var boxes = new List<(TextBox box, LearnRow row)>();
+        foreach (var row in scan.rows)
+        {
+            var box = new TextBox { Text = row.device, Width = 140, PlaceholderText = "Ignore" };
+            AutomationProperties.SetAutomationId(box, "Learn" + boxes.Count);
+            var menu = new MenuFlyout();
+            foreach (var name in scan.names.Prepend(""))
+            {
+                var item = new MenuFlyoutItem { Text = name == "" ? "Ignore" : name };
+                item.Click += (_, _) => box.Text = name;
+                menu.Items.Add(item);
+            }
+            var pick = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+            pick.Children.Add(box);
+            pick.Children.Add(new DropDownButton { Flyout = menu });
+            var texts = new StackPanel { Spacing = 2 };
+            texts.Children.Add(new TextBlock { Text = row.label, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            texts.Children.Add(new TextBlock { Text = $"{FilesText(row.count)} · {row.types} · in {row.folders}", FontSize = 12, Opacity = 0.7, TextWrapping = TextWrapping.Wrap });
+            if (row.also != "")
+                texts.Children.Add(new TextBlock { Text = $"Also used by {row.also}, so Payload will ask when both are possible.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Colors.Goldenrod) });
+            var grid = new Grid { ColumnSpacing = 8 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(pick, 1);
+            grid.Children.Add(texts);
+            grid.Children.Add(pick);
+            panel.Children.Add(grid);
+            boxes.Add((box, row));
+        }
+        var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Colors.IndianRed) };
+
+        var layout = new Grid { RowSpacing = 8 };
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(error, 1);
+        layout.Children.Add(new ScrollViewer { Content = panel, Padding = new Thickness(0, 0, 12, 0) });
+        layout.Children.Add(error);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            Title = "What recorded these?",
+            Content = layout,
+            PrimaryButtonText = "Save",
+            IsPrimaryButtonEnabled = scan.rows.Count > 0,
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            var answers = boxes.Select(b => new Dictionary<string, object>
+            {
+                ["keys"] = b.row.keys,
+                ["device"] = b.box.Text,
+                ["suggested"] = b.row.device,
+            }).ToList();
+            try
+            {
+                var reply = await engine.Send<Learned>("learn_apply", new() { ["folder"] = chosen, ["rows"] = answers });
+                config = (await engine.Send<EngineState>("state")).config;
+                assign.Clear();
+                FillBoxes();
+                DrawDevices();
+                Say(reply.message, true);
+                _ = UpdatePreview();
+            }
+            catch (EngineException problem)
+            {
+                error.Text = problem.Message;
+                args.Cancel = true;
+            }
+            deferral.Complete();
+        };
+        await dialog.ShowAsync();
     }
 
     private async void OpenSettings(object sender, RoutedEventArgs e)
