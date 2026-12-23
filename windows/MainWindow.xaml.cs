@@ -544,7 +544,7 @@ public sealed partial class MainWindow : Window
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
         };
-        dialog.PrimaryButtonClick += async (_, args) =>
+        dialog.PrimaryButtonClick += async (sender, args) =>
         {
             var deferral = args.GetDeferral();
             var answers = boxes.Select(b => new Dictionary<string, object>

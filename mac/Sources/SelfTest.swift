@@ -24,6 +24,8 @@ struct SelfTest {
                     model.lesson = nil
                     _ = await wait({ window.attachedSheet == nil })
                     report["learned"] = model.message
+                    model.say("")  // the next message waited for is the copy's
+                    _ = await wait({ model.ready })
                 }
             }
             model.device = device
