@@ -1,5 +1,6 @@
 """Find cards, copy footage, verify it, and only then delete it from the card."""
 
+import errno
 import hashlib
 import json
 import mmap
@@ -10,6 +11,7 @@ import stat
 import string
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -23,8 +25,10 @@ DEFAULT_MARKER = patterns.DEFAULT_MARKER
 FOOTAGE_DIRS = {"DCIM", "PRIVATE", "CONTENTS"}
 # Outside those folders, only these file types are.
 FOOTAGE_TYPES = {
-    ".mp4", ".mov", ".avi", ".mts", ".m2ts", ".crm", ".mxf",
-    ".jpg", ".jpeg", ".heic", ".dng", ".cr2", ".cr3", ".raw",
+    ".mp4", ".mov", ".avi", ".mts", ".m2ts", ".crm", ".mxf", ".m4v", ".mkv", ".webm", ".3gp",
+    ".insv", ".360", ".braw", ".r3d",
+    ".jpg", ".jpeg", ".heic", ".heif", ".hif", ".png", ".tif", ".tiff", ".insp", ".gpr", ".mpo",
+    ".dng", ".cr2", ".cr3", ".raw", ".arw", ".nef", ".nrw", ".raf", ".rw2", ".orf", ".pef", ".srw",
     ".srt", ".lrf", ".lrv", ".thm", ".wav", ".osd",
 }
 SKIP_DIRS = {"system volume information", "$recycle.bin", "lost+found"}
@@ -42,7 +46,7 @@ TEMPLATES = [{**DEVICE_DEFAULTS, "name": n} for n in ("DJI Mini 2", "RC Plane", 
 
 DEFAULT_CONFIG = {
     "destination": "",
-    "delete_after": True,
+    "delete_after": False,     # nothing is deleted from a card until the user asks for it
     "devices": [],
     "marker": DEFAULT_MARKER,  # added to a folder's name while it is still being copied
     "card_names": "",          # drives whose name has one of these words are cards
@@ -74,7 +78,8 @@ def load_config():
     except FileNotFoundError:
         pass
     except (OSError, ValueError) as e:
-        raise PayloadError(f"Could not read settings file {config_path()}: {e}")
+        raise PayloadError(f"Could not read the settings file {config_path()} ({e}). "
+                           "Delete or rename that file to start with fresh settings.")
     config["devices"] = [{**DEVICE_DEFAULTS, **d} for d in config["devices"]]
     config["marker"] = clean_marker(config.get("marker"))
     patterns.set_marker(config["marker"])
@@ -94,7 +99,10 @@ def words(text):
 def save_config(config):
     path = config_path()
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(config, indent=2))
+        f.flush()
+        os.fsync(f.fileno())  # a power cut must not leave an empty settings file
     os.replace(tmp, path)
 
 
@@ -130,22 +138,54 @@ def _mounted_paths():
                     yield mount
 
 
+def _windows_volume(path):
+    """(volume name, whether it is write-protected) for the drive holding path."""
+    import ctypes
+    name, flags = ctypes.create_unicode_buffer(261), ctypes.c_uint32()
+    ok = ctypes.windll.kernel32.GetVolumeInformationW(
+        os.path.splitdrive(os.path.abspath(path))[0] + "\\", name, 261, None, None,
+        ctypes.byref(flags), None, 0)
+    return (name.value, bool(flags.value & 0x80000)) if ok else ("", False)
+
+
+def volume_name(path):
+    """What people call a drive: its label, plus the letter on Windows."""
+    if sys.platform == "win32":
+        letter = os.path.splitdrive(path)[0]
+        label = _windows_volume(path)[0]
+        return f"{label} ({letter})" if label else letter
+    return os.path.basename(path.rstrip("/")) or path
+
+
+def read_only(path):
+    """True if the disk holding path cannot be written: a locked card, or NTFS on a Mac."""
+    if sys.platform == "win32":
+        return _windows_volume(path)[1]
+    try:
+        return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+    except OSError:
+        return False
+
+
+def has_card_folders(path):
+    return any(os.path.isdir(os.path.join(path, name)) for name in FOOTAGE_DIRS)
+
+
 def list_volumes(config=None):
     config = config or load_config()
     cards, ignored = words(config.get("card_names")), words(config.get("ignore_names"))
     volumes = []
     for path in _mounted_paths():
-        name = (os.path.basename(path.rstrip("/\\")) or path).lower()
-        if any(w in name for w in ignored):
-            continue
         try:
             usage = shutil.disk_usage(path)
+            name = volume_name(path)
             has_dcim = os.path.isdir(os.path.join(path, "DCIM"))
         except OSError:
             continue  # empty card reader slot, or no permission
-        if not usage.total:
+        if not usage.total or any(w in name.lower() for w in ignored):
             continue
-        volumes.append({"path": path, "free": usage.free, "total": usage.total, "card": has_dcim or any(w in name for w in cards)})
+        volumes.append({"path": path, "name": name, "free": usage.free, "total": usage.total,
+                        "card": has_dcim or any(w in name.lower() for w in cards)})
     return volumes
 
 
@@ -172,7 +212,7 @@ def check_paths(source, destination):
         raise PayloadError("Choose the external drive folder.")
     source, destination = Path(source), Path(destination)
     if not source.is_dir():
-        raise PayloadError(f"Card not found: {source}")
+        raise PayloadError(f"Card not found: {source}. Is it plugged in?")
     if not destination.is_dir():
         raise PayloadError(f"External drive folder not found: {destination}. Is the drive plugged in?")
     source, destination = source.resolve(), destination.resolve()
@@ -191,10 +231,14 @@ def check_paths(source, destination):
 
 # ---------------------------------------------------------------- planning
 
-def scan(source):
-    """Return [(relative_path, size, mtime_ns)] for the footage on a card."""
+def scan(source, others=None):
+    """Return [(relative_path, size, mtime_ns)] for the footage on a card.
+
+    others: a list that collects the names of files that are not footage. Those are
+    never copied or deleted.
+    """
     def fail(error):
-        raise PayloadError(f"Could not read the card: {error}")
+        raise PayloadError(f"Could not read the card: {reason(error)}")
 
     files = []
     for root, dirs, names in os.walk(source, onerror=fail):
@@ -207,8 +251,13 @@ def scan(source):
             rel = path.relative_to(source)
             in_footage_dir = len(rel.parts) > 1 and rel.parts[0].upper() in FOOTAGE_DIRS
             if in_footage_dir or path.suffix.lower() in FOOTAGE_TYPES:
-                st = path.stat()
+                try:
+                    st = path.stat()
+                except OSError as e:
+                    fail(e)
                 files.append((rel, st.st_size, st.st_mtime_ns))
+            elif others is not None:
+                others.append(name)
     return files
 
 
@@ -228,8 +277,11 @@ def target_paths(files, keep_folders=False):
     return [Path(r.name) for r in rels]
 
 
-def plan_folder(destination, device, when, devices=(), override=""):
-    """Choose the new folder: (relative path, number or None, why this name)."""
+def plan_folder(destination, device, when, devices=(), override="", taken=()):
+    """Choose the new folder: (relative path, number or None, why this name).
+
+    taken: folders already promised to other devices in the same offload, lower case.
+    """
     override = str(override or "").strip()
     if override:
         parts = override.replace("\\", "/").strip("/").split("/")
@@ -266,40 +318,62 @@ def plan_folder(destination, device, when, devices=(), override=""):
     for number in range(number, number + 10000):
         relative = patterns.render(pattern, name, number, when)
         final = destination / relative
-        if not (final.exists() or final.with_name(final.name + patterns.marker()).exists()):
+        if relative.lower() not in taken and not (
+                final.exists() or final.with_name(final.name + patterns.marker()).exists()):
             break
     return relative, number, why
 
 
-def plan(source, destination, device, devices=(), override="", only=None):
-    """Everything an offload is about to do, without changing anything.
+def common_folder(source, files):
+    """The deepest card folder that holds all the files."""
+    parents = [os.path.join(*f[0].parent.parts) if f[0].parent.parts else "." for f in files]
+    return str(source / os.path.commonpath(parents)) if files else str(source)
 
-    only: a set of card paths; leave every other file alone.
-    """
-    source, destination = check_paths(source, destination)
-    everything = [f for f in scan(source) if only is None or f[0] in only]
+
+def plan_batch(destination, everything, device, devices=(), override="", taken=()):
+    """Plan one device's new folder. everything: scan() results that belong to it."""
     skipped = skip_types(device)
     files = [f for f in everything if f[0].suffix.lower() not in skipped]
     # Name folders by when the footage was shot, not when it was copied.
     when = datetime.fromtimestamp(min(f[2] for f in files) / 1e9) if files else datetime.now()
-    relative, number, why = plan_folder(destination, device, when, devices, override)
-    parents = [f[0].parent.parts for f in files]
-    common = os.path.commonpath([os.path.join(*p) if p else "." for p in parents]) if files else "."
-    return {
-        "source": source, "destination": destination, "files": files,
-        "skipped": len(everything) - len(files),
-        "from": str(source / common), "to": str(destination / relative),
-        "folder": relative, "number": number, "why": why,
-    }
+    relative, number, why = plan_folder(destination, device, when, devices, override, taken)
+    return {"device": device["name"], "files": files, "skipped": len(everything) - len(files),
+            "folder": relative, "to": str(destination / relative), "number": number, "why": why,
+            "count": len(files), "bytes": sum(f[1] for f in files),
+            "keep_folders": bool(device.get("keep_folders"))}
 
 
-def preview(source, destination, device, devices=(), override=""):
-    info = plan(source, destination, device, devices, override)
-    files = info.pop("files")
-    destination = info.pop("destination")
-    del info["source"]
-    return {**info, "count": len(files), "bytes": sum(f[1] for f in files),
-            "free": shutil.disk_usage(destination).free}
+def copies_on_drive(destination, files, limit=50000):
+    """Which files already seem to be on the drive (same name and size).
+
+    Returns (how many, [folders they are in]). A hint for the user, never used to skip
+    or delete anything.
+    """
+    wanted = {}
+    for rel, size, _ in files:
+        wanted.setdefault(rel.name.lower(), set()).add(size)
+    seen, places = set(), {}
+    queue = [(str(destination), "", 0)]
+    while queue and limit > 0:
+        path, relative, depth = queue.pop(0)
+        try:
+            with os.scandir(path) as entries:
+                for e in entries:
+                    limit -= 1
+                    if e.name.startswith(".") or e.name.lower() in SKIP_DIRS:
+                        continue
+                    if e.is_dir(follow_symlinks=False):
+                        # An unfinished folder's files were never verified.
+                        if depth < 6 and patterns.strip_marker(e.name) == e.name:
+                            queue.append((e.path, f"{relative}/{e.name}" if relative else e.name,
+                                          depth + 1))
+                    elif e.name.lower() in wanted and e.stat().st_size in wanted[e.name.lower()]:
+                        seen.add((e.name.lower(), e.stat().st_size))
+                        places[relative or "."] = places.get(relative or ".", 0) + 1
+        except OSError:
+            continue
+    count = sum((rel.name.lower(), size) in seen for rel, size, _ in files)
+    return count, sorted(places, key=lambda p: -places[p])
 
 
 def plan_all(source, destination, devices, device="", assign=None, learned=None, override="",
@@ -315,8 +389,9 @@ def plan_all(source, destination, devices, device="", assign=None, learned=None,
     if device and device not in by_name:
         raise PayloadError("Choose which device this card came from.")
     source, destination = check_paths(source, destination)
-    groups = {}
-    for f in scan(source):
+    groups, others = {}, []
+    everything = scan(source, others)
+    for f in everything:
         group = groups.setdefault(recognize.key(f[0].name),
                                   {"sample": f[0].name, "files": []})
         group["files"].append(f)
@@ -339,24 +414,56 @@ def plan_all(source, destination, devices, device="", assign=None, learned=None,
                       "candidates": options, "why": recognize.explain(how, name, options)})
     if override and len(batches) > 1:
         raise PayloadError("A folder name typed by you only works when all files go to one "
-                           "device. Clear the name, or send everything to one device.")
-    folders = []
+                           "device. Clear the name in Settings, or send everything to one device.")
+    folders, taken = [], set()
     for name, files in batches.items():
-        info = plan(source, destination, by_name[name], devices, override,
-                    only={f[0] for f in files})
-        folders.append({"device": name, "folder": info["folder"], "to": info["to"],
-                        "from": info["from"], "number": info["number"], "why": info["why"],
-                        "count": len(info["files"]), "bytes": sum(f[1] for f in info["files"]),
-                        "skipped": info["skipped"],
-                        "only": sorted(str(f[0]) for f in info["files"])})
-    # Files of a skipped type or sent nowhere stay on the card.
-    left = sum(g["count"] for g in shown) - sum(f["count"] for f in folders)
-    return {"groups": shown, "folders": folders, "left": left,
+        info = plan_batch(destination, files, by_name[name], devices, override, taken)
+        taken.add(info["folder"].lower())
+        if info["count"]:  # otherwise every one of its files is a type to leave behind
+            folders.append(info)
+    copying = [f for b in folders for f in b["files"]]
+    fingerprint = json.dumps([str(source), str(destination),
+                              [[b["folder"], [[str(r), n, t] for r, n, t in b["files"]]]
+                               for b in folders]])
+    return {"source": source, "destination": destination, "groups": shown, "folders": folders,
+            "from": common_folder(source, copying),
+            "count": len(copying), "bytes": sum(f[1] for f in copying),
+            "left": len(everything) - len(copying), "others": others,
             "unassigned": sum(g["count"] for g in shown if not g["device"] and g["how"] != "skipped"),
-            "files": sum(g["count"] for g in shown)}
+            "files": len(everything),
+            "token": hashlib.sha256(fingerprint.encode()).hexdigest()}
 
 
 # ---------------------------------------------------------------- copying
+
+def reason(error):
+    """An operating system error in words that say what to do about it."""
+    code = getattr(error, "errno", None)
+    if code == errno.ENOSPC:
+        return "the external drive is full."
+    if code == errno.EFBIG:
+        return ("the file is too big for the external drive's format. FAT32 cannot hold files "
+                "over 4 GB; exFAT can.")
+    if code == errno.EROFS:
+        return "that disk is read-only."
+    if code in (errno.EACCES, errno.EPERM):
+        if sys.platform == "darwin":
+            return ("macOS did not allow it. Open System Settings → Privacy & Security → Files and "
+                    "Folders, and let Payload use removable volumes.")
+        return "this computer did not allow it. The disk may be locked or read-only."
+    if code in (errno.EIO, errno.ENODEV, errno.ENXIO, errno.ENOENT, errno.EINVAL):
+        return (f"the card or the drive stopped responding ({error.strerror}). "
+                "Check that both are plugged in.")
+    return f"{getattr(error, 'strerror', None) or error}."
+
+
+@contextmanager
+def _doing(what):
+    try:
+        yield
+    except OSError as e:
+        raise PayloadError(f"{what}: {reason(e)}") from e
+
 
 def _drop_cache(f):
     """Ask the OS to forget a file so that verifying reads the drive, not RAM."""
@@ -400,8 +507,16 @@ def _open_unbuffered_windows(path):
 
 def _copy(src, dst, tick):
     digest = hashlib.sha256()
-    with open(src, "rb") as fin, open(dst, "xb") as fout:
-        while chunk := fin.read(CHUNK):
+    reading = f"Could not read {src.name} from the card"
+    writing = f"Could not write {src.name} to the external drive"
+    with _doing(reading):
+        fin = open(src, "rb")
+    with fin, _doing(writing), open(dst, "xb") as fout:
+        while True:
+            with _doing(reading):
+                chunk = fin.read(CHUNK)
+            if not chunk:
+                break
             digest.update(chunk)
             fout.write(chunk)
             tick(len(chunk))
@@ -468,78 +583,123 @@ def _sync_dir(path):
         os.close(fd)
 
 
-def offload(source, destination, device, delete_after=True,
-            progress=lambda phase, done, total, name: None,
-            cancelled=lambda: False, devices=(), folder="", only=None):
-    """Copy a card into a new numbered folder, verify, then clear the card.
+def _copy_batch(source, destination, batch, step):
+    """Copy one device's files into its new folder and verify them.
 
-    Nothing is deleted unless every file was copied and verified.
+    step(phase, name) returns a function to call with each number of bytes handled.
+    Returns [(card path, size, mtime, path of the verified copy)].
     """
-    info = plan(source, destination, device, devices, folder, only)
-    source, destination, files = info["source"], info["destination"], info["files"]
-    if not files:
-        raise PayloadError("No footage found on this card.")
-    total = sum(f[1] for f in files)
-    if total > shutil.disk_usage(destination).free:
-        raise PayloadError("Not enough free space on the external drive.")
-
-    number = info["number"]
-    final = destination / info["folder"]
+    files, final = batch["files"], destination / batch["folder"]
     working = final.with_name(final.name + patterns.marker())
-    working.mkdir(parents=True)
+    if final.exists() or working.exists():
+        raise PayloadError(f"“{batch['folder']}” already exists on the drive.")
+    with _doing("Could not make a folder on the external drive"):
+        working.mkdir(parents=True)
+    batch["working"] = working
 
-    def ticker(phase, name):
+    copied = []
+    for (rel, size, mtime), target in zip(files, target_paths(files, batch["keep_folders"])):
+        out = working / target
+        with _doing("Could not make a folder on the external drive"):
+            out.parent.mkdir(parents=True, exist_ok=True)
+        copied.append((rel, size, mtime, target, _copy(source / rel, out, step("Copying", rel.name))))
+
+    for rel, size, mtime, target, digest in copied:
+        out = working / target
+        with _doing(f"Could not read back the copy of {rel.name}"):
+            same = out.stat().st_size == size and _hash(out, step("Verifying", rel.name)) == digest
+        if not same:
+            raise PayloadError(f"The copy of {rel} does not match the original. Check the external "
+                               "drive and its cable, then try again.")
+
+    with _doing("Could not finish the folder on the external drive"):
+        with open(working / MANIFEST, "w", encoding="utf-8", errors="backslashreplace") as f:
+            f.write(f"# {final.name}, copied {datetime.now():%Y-%m-%d %H:%M}\n")
+            f.writelines(f"{digest}  {target.as_posix()}\n" for *_, target, digest in copied)
+            _flush_to_disk(f)
+        for folder in {(working / c[3]).parent for c in copied} | {working}:
+            _sync_dir(folder)
+        _rename(working, final)
+        batch["working"] = None
+        for parent in final.parents:  # a pattern may have made new parent folders
+            _sync_dir(parent)
+            if parent == destination:
+                break
+    return [(rel, size, mtime, final / target) for rel, size, mtime, target, _ in copied]
+
+
+def _clear_card(source, copied, progress, cancelled, result):
+    """Delete the verified files from the card, one at a time, re-checking each."""
+    for i, (rel, size, mtime, copy) in enumerate(copied, 1):
+        if cancelled():
+            result["stopped"] = True
+            break
+        progress("Clearing card", i, len(copied), rel.name, i, len(copied))
+        path = source / rel
+        try:
+            if not copy.is_file() or copy.stat().st_size != size:
+                result["problems"].append(f"{rel}: its copy is no longer on the external drive, "
+                                          "left on the card")
+                continue
+            st = path.stat()
+            if (st.st_size, st.st_mtime_ns) != (size, mtime):
+                result["problems"].append(f"{rel}: changed during the copy, left on the card")
+                continue
+            _delete(path)
+            result["deleted"] += 1
+        except OSError as e:
+            result["problems"].append(f"{rel}: could not delete ({e.strerror})")
+    if hasattr(os, "sync"):
+        os.sync()
+
+
+def run(source, destination, batches, delete_after=False,
+        progress=lambda phase, done, total, name, index, count: None, cancelled=lambda: False):
+    """Do what plan_all() planned: copy and verify every batch, then clear the card.
+
+    The card is not touched until every file of every batch has a verified copy. If
+    anything stops the copy, the error says so and says what is on the drive.
+    """
+    count = sum(len(b["files"]) for b in batches)
+    size = sum(f[1] for b in batches for f in b["files"])
+    if not count:
+        raise PayloadError("No photos or videos to copy on this card.")
+    done, seen, finished, copied = 0, {"Copying": 0, "Verifying": 0}, [], []
+
+    def step(phase, name):
+        seen[phase] += 1
+        index = seen[phase]
+
         def tick(n):
             nonlocal done
             if cancelled():
-                raise Cancelled("Cancelled. Nothing was deleted from the card.")
+                raise Cancelled("Stopped.")
             done += n
-            progress(phase, done, total, name)
+            progress(phase, done, 2 * size, name, index, count)
+        tick(0)
         return tick
 
-    copied = []
-    done = 0
-    for (rel, size, mtime), target in zip(files, target_paths(files, device.get("keep_folders"))):
-        out = working / target
-        out.parent.mkdir(parents=True, exist_ok=True)
-        digest = _copy(source / rel, out, ticker("Copying", rel.name))
-        copied.append((rel, size, mtime, target, digest))
+    batch = None
+    try:
+        with _doing("Could not read the external drive"):
+            if size > shutil.disk_usage(destination).free:
+                raise PayloadError("Not enough free space on the external drive.")
+        for batch in batches:
+            copied += _copy_batch(source, destination, batch, step)
+            finished.append(batch["folder"])
+    except PayloadError as e:
+        text = f"{e} Nothing was deleted from the card."
+        if finished:
+            text += f" Finished and checked before this: {', '.join(finished)}."
+        if batch and batch.get("working"):
+            text += (f" The unfinished folder “{batch['working'].name}” is still on the external "
+                     "drive. You can delete it.")
+        raise type(e)(text) from e
 
-    done = 0
-    for rel, size, mtime, target, digest in copied:
-        out = working / target
-        if out.stat().st_size != size or _hash(out, ticker("Verifying", rel.name)) != digest:
-            raise PayloadError(f"Verification failed for {rel}. Nothing was deleted from the card. "
-                               "Check the external drive and cable, then try again.")
-
-    with open(working / MANIFEST, "w", encoding="utf-8", errors="backslashreplace") as f:
-        f.write(f"# {final.name}, copied {datetime.now():%Y-%m-%d %H:%M}\n")
-        f.writelines(f"{digest}  {target.as_posix()}\n" for *_, target, digest in copied)
-        _flush_to_disk(f)
-
-    for folder in {(working / c[3]).parent for c in copied} | {working}:
-        _sync_dir(folder)
-    _rename(working, final)
-    for parent in final.parents:  # a pattern may have made new parent folders
-        _sync_dir(parent)
-        if parent == destination:
-            break
-
-    result = {"folder": str(final), "number": number, "count": len(copied),
-              "bytes": total, "deleted": 0, "problems": []}
+    result = {"folder": ", ".join(str(destination / b["folder"]) for b in batches),
+              "folders": [str(destination / b["folder"]) for b in batches],
+              "number": batches[0]["number"] if len(batches) == 1 else None,
+              "count": count, "bytes": size, "deleted": 0, "problems": [], "stopped": False}
     if delete_after:
-        for i, (rel, size, mtime, *_) in enumerate(copied, 1):
-            progress("Clearing card", i, len(copied), rel.name)
-            path = source / rel
-            try:
-                st = path.stat()
-                if (st.st_size, st.st_mtime_ns) != (size, mtime):
-                    result["problems"].append(f"{rel}: changed during the copy, left on card")
-                    continue
-                _delete(path)
-                result["deleted"] += 1
-            except OSError as e:
-                result["problems"].append(f"{rel}: could not delete ({e.strerror})")
-        if hasattr(os, "sync"):
-            os.sync()
+        _clear_card(source, copied, progress, cancelled, result)
     return result

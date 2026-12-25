@@ -8,6 +8,7 @@ struct Device: Codable, Equatable {
     var skip: String
     var keep_folders: Bool
     var recognise: String = ""
+    var was: String?  // the name before it was edited, so what was learned moves along
 }
 
 struct Config: Codable {
@@ -34,6 +35,8 @@ struct Volume: Codable, Equatable {
     var path: String
     var label: String
     var card: Bool
+    var drive: Bool  // holds the folder being copied to
+    var free: Double
 }
 
 struct Job: Codable {
@@ -43,11 +46,14 @@ struct Job: Codable {
     var total: Double?
     var file: String?
     var message: String?
+    var note: String?
+    var closing: String?
     var result: JobResult?
 }
 
 struct JobResult: Codable {
     var problems: [String]
+    var open: String
 }
 
 struct EngineState: Codable {
@@ -84,8 +90,27 @@ struct FlowInfo: Codable, Equatable {
     var unassigned: Int
 }
 
+struct Fate: Codable {
+    var fate: String
+    var button: String
+}
+
+struct Question: Codable {
+    var title: String
+    var body: String
+}
+
+struct Added: Codable {
+    var name: String
+}
+
 struct Preview: Codable {
     var text: String
+    var warning: String
+    var token: String
+    var keep: Fate
+    var delete: Fate
+    var confirm: Question?
     var count: Int
     var ready: Bool
     var flow: FlowInfo

@@ -14,7 +14,9 @@ from e2e import check, fill, sample_pool, sha
 from volumes import Volume
 
 installed = Path("/usr/lib/payload")
-sys.path.insert(0, str(installed if installed.is_dir() else Path(__file__).parent.parent))
+if "PAYLOAD_TEST_SOURCE" in os.environ or not installed.is_dir():
+    installed = Path(__file__).parent.parent  # test this checkout, not the installed app
+sys.path.insert(0, str(installed))
 pool = sample_pool(sys.argv[1] if len(sys.argv) > 1 else None)
 
 with tempfile.TemporaryDirectory() as work:
@@ -45,7 +47,11 @@ with tempfile.TemporaryDirectory() as work:
             elif "started" not in seen:
                 if window.go.get_sensitive():
                     seen["summary"] = window.summary.get_text()
-                    window.go.emit("clicked")
+                    window.go.emit("clicked")  # the card is set to be cleared: it has to ask first
+                    seen["asked"] = window.confirm_dialog.get_heading()
+                    seen["untouched"] = not window.running and len(list((drive.path).iterdir())) == 0
+                    window.confirm_dialog.emit("response", "delete")
+                    window.confirm_dialog.force_close()
                     seen["started"] = True
             elif not window.running and window.message.get_text():
                 seen["message"] = window.message.get_text()
@@ -57,6 +63,7 @@ with tempfile.TemporaryDirectory() as work:
         GLib.timeout_add_seconds(120, app.quit)
         app.run([])
         print(seen)
+        check("Delete" in seen.get("asked", "") and seen["untouched"], "asked before deleting anything")
         check(seen.get("message", "").startswith("Done."), "the app offloaded the card")
         folder = drive.path / "DJI Mini 2 13"
         check({p.name: sha(p) for p in folder.iterdir() if p.name in hashes} == hashes,

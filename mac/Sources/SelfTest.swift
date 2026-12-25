@@ -34,12 +34,22 @@ struct SelfTest {
                 report["summary"] = model.summary
                 log("preview ready")
                 await snapshot("mac-ready.png")
-                model.offload()
+                model.offload()  // the card is set to be cleared, so this has to ask first
+                if await wait({ model.asking && window.attachedSheet != nil }) {
+                    report["question"] = model.info?.confirm?.body ?? ""
+                    await snapshot("mac-confirm.png", of: window.attachedSheet)
+                    model.asking = false
+                    _ = await wait({ window.attachedSheet == nil })
+                    model.begin(delete: true)
+                }
                 if await wait({ !model.running && !model.message.isEmpty }) {
                     report["message"] = model.message
                     log("copy finished")
                     report["ok"] = model.messageIsGood
                     await snapshot("mac-done.png")
+                    model.moveOn()
+                    await pause(1)
+                    report["after"] = model.summary
                     model.editing = true
                     await pause(1)
                     await snapshot("mac-settings.png", of: window.attachedSheet)

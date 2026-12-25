@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -18,7 +19,7 @@ namespace Payload;
 public sealed partial class MainWindow : Window
 {
     private readonly Engine engine = new();
-    private Config config = new("", true, new List<Device>());
+    private Config config = new("", false, new List<Device>());
     private List<Device> templates = new();
     private int updateSeen;
     private bool asking;
@@ -28,6 +29,9 @@ public sealed partial class MainWindow : Window
     private string device = "", source = "";
     private bool loading = true, filling, running, ready, closing;
     private int sequence;
+    private bool finished; // showing what the last copy did, until the user moves on
+    private Preview? info; // the plan on screen
+    private string closingNote = "", resultFolder = "";
     private string folder = ""; // typed in Settings, for the next offload only
     private readonly Dictionary<string, string> assign = new(); // file group -> device ("" = leave on card)
     private readonly List<string> cardPaths = new(), drivePaths = new();
@@ -76,23 +80,35 @@ public sealed partial class MainWindow : Window
         {
             config = state.config;
             DrawDevices();
+            AfterChoice.SelectedIndex = config.delete_after ? 1 : 0;
             loading = false;
+            ShowFate();
             _ = UpdatePreview();
         }
-        if (!state.volumes.Select(v => v.label).SequenceEqual(volumes.Select(v => v.label)))
+        if (!state.volumes.SequenceEqual(volumes))
         {
-            bool replugged = !state.volumes.Select(v => v.path).SequenceEqual(volumes.Select(v => v.path));
+            var old = volumes;
+            bool replugged = !state.volumes.Select(v => v.path).SequenceEqual(old.Select(v => v.path));
             volumes = state.volumes;
             drives = volumes.Where(v => !v.card).ToList();
             var cards = volumes.Where(v => v.card).ToList();
-            if (replugged && !running && cards.Count == 1)
+            var path = source;
+            if (replugged && !running)
             {
-                SetSource(cards[0].path);
+                if (old.Any(v => v.path == path) && !volumes.Any(v => v.path == path)) path = ""; // the card was taken out
+                if (cards.Count == 1) path = cards[0].path;
+            }
+            if (path != source)
+            {
+                source = path;
                 ClearFolder();
                 assign.Clear();
+                if (path != "") { finished = false; Say("", true); } // the result was the last card's
             }
             FillBoxes();
-            if (replugged) _ = UpdatePreview();
+            // A different card can turn up under the same drive letter.
+            if (replugged || old.Find(v => v.path == path)?.free != volumes.Find(v => v.path == path)?.free)
+                _ = UpdatePreview();
         }
         ShowJob(state.job);
         if (state.update is { } update) OfferUpdate(update);
@@ -161,13 +177,16 @@ public sealed partial class MainWindow : Window
 
     private void FillBoxes()
     {
-        Fill(CardBox, cardPaths, volumes, source, "No card detected yet");
-        Fill(DriveBox, drivePaths, drives, config.destination, "No drive detected");
+        Fill(CardBox, cardPaths, volumes.Where(v => !v.drive).ToList(), source, "No card found yet");
+        Fill(DriveBox, drivePaths, drives, config.destination, "No drive found yet");
     }
 
     private void DrawDevices()
     {
         if (device != "" && !config.devices.Any(d => d.name == device)) device = "";
+        bool any = config.devices.Count > 0;
+        Welcome.Visibility = any ? Visibility.Collapsed : Visibility.Visible;
+        DeviceTitle.Visibility = DeviceGrid.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
         DeviceGrid.Children.Clear();
         DeviceGrid.ColumnDefinitions.Clear();
         DeviceGrid.RowDefinitions.Clear();
@@ -189,11 +208,9 @@ public sealed partial class MainWindow : Window
             button.Checked += (sender, e) =>
             {
                 device = name;
-                ClearFolder();
-                assign.Clear();
                 foreach (var other in DeviceGrid.Children.OfType<ToggleButton>())
                     if (other != sender) other.IsChecked = false;
-                _ = UpdatePreview();
+                MoveOn();
             };
             // Clicking the chosen device again keeps it chosen.
             button.Click += (sender, _) => ((ToggleButton)sender).IsChecked = true;
@@ -226,6 +243,7 @@ public sealed partial class MainWindow : Window
     private static Border Node(Brush accent, string title, IEnumerable<string> lines, double height, bool compact, FrameworkElement? extra = null)
     {
         var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+        ToolTipService.SetToolTip(texts, string.Join("\n", lines.Prepend(title)));
         texts.Children.Add(new TextBlock { Text = title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
         foreach (var line in compact ? new[] { string.Join(" · ", lines.Where(l => l != "")) } : lines)
             texts.Children.Add(new TextBlock { Text = line, Opacity = 0.7, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -254,6 +272,7 @@ public sealed partial class MainWindow : Window
     // Which files go to which device, and which new folder each device gets.
     private void ShowFlow(FlowInfo flow)
     {
+        double scrolled = FlowHost.Children.OfType<ScrollViewer>().FirstOrDefault()?.VerticalOffset ?? 0;
         FlowHost.Children.Clear();
         FlowHost.Visibility = flow.groups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (flow.groups.Count == 0) return;
@@ -272,13 +291,15 @@ public sealed partial class MainWindow : Window
             bool unassigned = g.device == null && g.how != "skipped";
             var options = new List<string>();
             if (unassigned) options.Add("Choose a device…");
-            options.Add("Leave on card");
             options.AddRange(config.devices.Select(d => d.name));
+            options.Add("Leave on card");
+            options.Add("New device…");
             var drop = new ComboBox { ItemsSource = options, MinWidth = 130 };
             drop.SelectedIndex = options.IndexOf(g.device ?? (g.how == "skipped" ? "Leave on card" : "Choose a device…"));
             drop.SelectionChanged += (_, _) =>
             {
                 if (drop.SelectedItem is not string pick || pick == "Choose a device…") return;
+                if (pick == "New device…") { _ = NewDevice(g.key); return; }
                 string value = pick == "Leave on card" ? "" : pick;
                 if (assign.TryGetValue(g.key, out var old) && old == value) return;
                 assign[g.key] = value;
@@ -328,18 +349,112 @@ public sealed partial class MainWindow : Window
         grid.Children.Add(right);
         FlowHost.Children.Add(new TextBlock { Text = "Where the files go", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
         if (flow.groups.Count > 1)
-            FlowHost.Children.Add(new TextBlock { Text = $"{flow.groups.Count} groups · {FilesText(flow.groups.Sum(g => g.count))}", Opacity = 0.7 });
+            FlowHost.Children.Add(new TextBlock { Text = $"{flow.groups.Count} kinds of file · {FilesText(flow.groups.Sum(g => g.count))}", Opacity = 0.7 });
         // A card can have dozens of groups: the map scrolls rather than pushing Offload away.
-        FlowHost.Children.Add(new ScrollViewer { Content = grid, MaxHeight = 380, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 12, 0) });
+        var map = new ScrollViewer { Content = grid, MaxHeight = 380, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 12, 0) };
+        map.Loaded += (_, _) => map.ChangeView(null, scrolled, null, true); // stay where the user was
+        FlowHost.Children.Add(map);
     }
 
-    private void SetSource(string path) => source = path;
+    // Ask for the name of a device that is not listed yet, and give it these files.
+    private async Task NewDevice(string key)
+    {
+        var name = new TextBox { PlaceholderText = "For example DJI Mini 2" };
+        var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Colors.IndianRed) };
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(new TextBlock { Text = "Payload will add it as a device and remember how it names files.", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(name);
+        panel.Children.Add(error);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            Title = "What recorded these files?",
+            Content = panel,
+            PrimaryButtonText = "Add device",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        dialog.PrimaryButtonClick += async (sender, args) =>
+        {
+            var deferral = args.GetDeferral();
+            try
+            {
+                var added = await engine.Send<Added>("add_device", new() { ["name"] = name.Text });
+                config = (await engine.Send<EngineState>("state")).config;
+                assign[key] = added.name;
+                DrawDevices();
+            }
+            catch (EngineException problem)
+            {
+                error.Text = problem.Message;
+                args.Cancel = true;
+            }
+            deferral.Complete();
+        };
+        try { await dialog.ShowAsync(); }
+        catch (COMException) { } // another dialog is already open
+        await UpdatePreview(); // also puts the drop-down back if nothing was added
+    }
+
+    // Something else is being worked on now, so what the last copy did can go.
+    private void MoveOn()
+    {
+        ClearFolder();
+        assign.Clear();
+        finished = false;
+        Say("", true);
+        ShowPanels();
+        _ = UpdatePreview();
+    }
+
+    private void Another(object sender, RoutedEventArgs e) => MoveOn();
+
+    private void OpenResult(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo(resultFolder) { UseShellExecute = true })?.Dispose(); }
+        catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or IOException) { Say(problem.Message, false); }
+    }
+
+    private bool Deleting => AfterChoice.SelectedIndex == 1;
+
+    private void AfterChosen(object sender, SelectionChangedEventArgs e)
+    {
+        if (loading || AfterChoice.SelectedIndex < 0) return;
+        ShowFate();
+        if (Deleting == config.delete_after) return;
+        config = config with { delete_after = Deleting };
+        _ = RememberChoice();
+    }
+
+    private async Task RememberChoice()
+    {
+        try { await Save(config.devices); }
+        catch (EngineException e) { Say(e.Message, false); }
+    }
+
+    // Say what this copy does to the card, and put it on the button too.
+    private void ShowFate()
+    {
+        var words = Deleting ? info?.delete : info?.keep;
+        FateText.Text = words?.fate ?? "";
+        FateText.Foreground = Deleting && ready ? new SolidColorBrush(Colors.IndianRed) : Summary.Foreground;
+        OffloadButton.Content = words?.button ?? "Copy";
+    }
+
+    private void ShowPanels()
+    {
+        static Visibility When(bool shown) => shown ? Visibility.Visible : Visibility.Collapsed;
+        JobPanel.Visibility = When(running);
+        DonePanel.Visibility = When(finished && !running);
+        Summary.Visibility = AfterPanel.Visibility = OffloadButton.Visibility = When(!running && !finished);
+        if (running || finished) Warning.Visibility = Visibility.Collapsed;
+    }
 
     private void CardPicked(object sender, SelectionChangedEventArgs e)
     {
         if (filling || CardBox.SelectedIndex < 0) return;
-        SetSource(cardPaths[CardBox.SelectedIndex]);
-        _ = UpdatePreview();
+        source = cardPaths[CardBox.SelectedIndex];
+        MoveOn();
     }
 
     private void DrivePicked(object sender, SelectionChangedEventArgs e)
@@ -364,6 +479,8 @@ public sealed partial class MainWindow : Window
     private void SetDestination(string path)
     {
         config = config with { destination = path };
+        finished = false;
+        ShowPanels();
         _ = SaveSettings();
     }
 
@@ -385,8 +502,20 @@ public sealed partial class MainWindow : Window
     private async Task SaveSettings()
     {
         try { await Save(config.devices); Say("", true); }
-        catch (EngineException e) { Say(e.Message, false); }
+        catch (EngineException e)
+        {
+            await PutBack();
+            Say(e.Message, false);
+        }
         await UpdatePreview();
+    }
+
+    // Show what is really saved, after a save that failed.
+    private async Task PutBack()
+    {
+        try { config = (await engine.Send<EngineState>("state")).config; }
+        catch (EngineException) { return; }
+        FillBoxes();
     }
 
     private async Task UpdatePreview()
@@ -395,23 +524,19 @@ public sealed partial class MainWindow : Window
         ready = false;
         OffloadButton.IsEnabled = false;
         if (running) return;
-        if (config.devices.Count == 0)
+        if (finished) // do not offer the same card again right beside "Done"
         {
-            Summary.Text = "No devices yet. Press Learn and pick the folder your footage is in, or add one in Settings.";
+            FlowHost.Visibility = Warning.Visibility = Visibility.Collapsed;
+            Summary.Text = "";
             return;
         }
-        if (source == "" || config.destination == "")
-        {
-            FlowHost.Visibility = Visibility.Collapsed;
-            Summary.Text = "Choose the card and the drive.";
-            return;
-        }
-        Summary.Text = "Reading the card…";
+        Summary.Text = source == "" ? "" : "Reading the card…";
         try
         {
             var preview = await engine.Send<Preview>("preview",
                 new() { ["source"] = source, ["device"] = device, ["folder"] = folder, ["assign"] = new Dictionary<string, string>(assign) });
-            if (mine != sequence) return;
+            if (mine != sequence || running) return;
+            info = preview;
             Summary.Text = preview.text;
             ShowFlow(preview.flow);
             ready = preview.ready;
@@ -419,8 +544,14 @@ public sealed partial class MainWindow : Window
         }
         catch (EngineException e)
         {
-            if (mine == sequence) Summary.Text = e.Message;
+            if (mine != sequence) return;
+            info = null;
+            Summary.Text = e.Message;
+            FlowHost.Visibility = Visibility.Collapsed;
         }
+        Warning.Text = info?.warning ?? "";
+        Warning.Visibility = Warning.Text == "" ? Visibility.Collapsed : Visibility.Visible;
+        ShowFate();
     }
 
     private void Say(string text, bool good)
@@ -433,15 +564,17 @@ public sealed partial class MainWindow : Window
     {
         bool was = running;
         running = job.state == "running";
-        JobPanel.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
-        FlowHost.IsHitTestVisible = !running;
-        OffloadButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+        if (was && !running) finished = job.state == "done";
+        ShowPanels();
+        FlowHost.IsHitTestVisible = Welcome.IsHitTestVisible = !running;
         foreach (var control in new Control[] { CardBox, DriveBox, LearnButton, SettingsButton }
                      .Concat(DeviceGrid.Children.OfType<Control>()))
             control.IsEnabled = !running;
         if (running)
         {
-            Summary.Text = "Do not unplug the card or the drive.";
+            JobNote.Text = job.note ?? "";
+            closingNote = job.closing ?? "";
+            CancelButton.IsEnabled = job.phase != "Stopping…";
             Status.Text = $"{job.phase} {job.file}";
             Progress.Value = (job.done ?? 0) / Math.Max(job.total ?? 1, 1);
             Say("", true);
@@ -449,6 +582,7 @@ public sealed partial class MainWindow : Window
         else if (was)
         {
             Say(job.message ?? "", job.state == "done" && (job.result?.problems.Count ?? 0) == 0);
+            resultFolder = job.result?.open ?? "";
             if (job.state == "done") { ClearFolder(); assign.Clear(); }
             _ = Reload();
         }
@@ -456,17 +590,45 @@ public sealed partial class MainWindow : Window
 
     private async Task Reload()
     {
-        config = (await engine.Send<EngineState>("state")).config;
+        try { config = (await engine.Send<EngineState>("state")).config; }
+        catch (EngineException e) { Say(e.Message, false); }
         await UpdatePreview();
     }
 
     private async void Offload(object sender, RoutedEventArgs e)
     {
-        if (!ready) return;
+        if (!ready || info is null) return;
+        var plan = info;
+        bool delete = false;
+        if (Deleting)
+        {
+            // Files would be deleted: say so first, and offer to keep them.
+            var ask = new ContentDialog
+            {
+                XamlRoot = Root.XamlRoot,
+                Title = new TextBlock { Text = plan.confirm?.title ?? "", TextWrapping = TextWrapping.Wrap },
+                Content = new ScrollViewer { Content = new TextBlock { Text = plan.confirm?.body ?? "", TextWrapping = TextWrapping.Wrap } },
+                PrimaryButtonText = "Copy, then delete",
+                SecondaryButtonText = "Copy only",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Secondary,
+            };
+            try
+            {
+                var answer = await ask.ShowAsync();
+                if (answer == ContentDialogResult.None) return;
+                delete = answer == ContentDialogResult.Primary;
+            }
+            catch (COMException) { return; } // another dialog is already open
+        }
         OffloadButton.IsEnabled = false;
         try
         {
-            await engine.Send("start", new() { ["source"] = source, ["device"] = device, ["folder"] = folder, ["assign"] = new Dictionary<string, string>(assign) });
+            await engine.Send("start", new()
+            {
+                ["source"] = source, ["device"] = device, ["folder"] = folder, ["assign"] = new Dictionary<string, string>(assign),
+                ["delete"] = delete, ["token"] = plan.token,
+            });
             running = true; // so a very quick job still reports its result
             ShowJob((await engine.Send<EngineState>("state")).job);
         }
@@ -539,7 +701,7 @@ public sealed partial class MainWindow : Window
             XamlRoot = Root.XamlRoot,
             Title = "What recorded these?",
             Content = layout,
-            PrimaryButtonText = "Save",
+            PrimaryButtonText = "Remember these",
             IsPrimaryButtonEnabled = scan.rows.Count > 0,
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
@@ -558,6 +720,8 @@ public sealed partial class MainWindow : Window
                 var reply = await engine.Send<Learned>("learn_apply", new() { ["folder"] = chosen, ["rows"] = answers });
                 config = (await engine.Send<EngineState>("state")).config;
                 assign.Clear();
+                finished = false;
+                ShowPanels();
                 FillBoxes();
                 DrawDevices();
                 Say(reply.message, true);
@@ -602,7 +766,7 @@ public sealed partial class MainWindow : Window
             return grid;
         }
 
-        void Add(Device d, bool open)
+        void Add(Device d, bool open, bool known = false)
         {
             var name = new TextBox { Header = "Device name", Text = d.name };
             var next = new NumberBox { Header = "Next folder number (at least)", Value = d.next, Minimum = 1 };
@@ -624,13 +788,13 @@ public sealed partial class MainWindow : Window
             };
             name.TextChanged += (_, _) => row.Header = name.Text == "" ? "New device" : name.Text;
             Func<Device> read = () => new Device(name.Text,
-                double.IsNaN(next.Value) ? 1 : (int)next.Value, pattern.Text, skip.Text, keep.IsOn, recognise.Text);
+                double.IsNaN(next.Value) ? 1 : (int)next.Value, pattern.Text, skip.Text, keep.IsOn, recognise.Text, known ? d.name : null);
             remove.Click += (_, _) => { rows.Children.Remove(row); entries.Remove(read); };
             entries.Add(read);
             rows.Children.Add(row);
         }
 
-        foreach (var d in config.devices) Add(d, false);
+        foreach (var d in config.devices) Add(d, false, known: true);
         var more = new Button { Content = "Add device" };
         more.Click += (_, _) => Add(new Device("", 1), true);
         var common = new Button { Content = "Add common devices" };
@@ -664,7 +828,6 @@ public sealed partial class MainWindow : Window
                 break;
             }
         };
-        var delete = new ToggleSwitch { Header = "Delete from card after verifying", IsOn = config.delete_after };
         var once = new TextBox { PlaceholderText = "Automatic", Text = folder };
 
         var panel = new StackPanel { Spacing = 8, MinWidth = 420 };
@@ -679,8 +842,6 @@ public sealed partial class MainWindow : Window
         checkRow.Children.Add(checkNow);
         checkRow.Children.Add(checkNote);
         panel.Children.Add(checkRow);
-        panel.Children.Add(Heading("After copying"));
-        panel.Children.Add(delete);
         panel.Children.Add(Heading("Next offload"));
         panel.Children.Add(Note("Name the folder yourself, just this once. Leave blank for automatic."));
         panel.Children.Add(once);
@@ -714,16 +875,20 @@ public sealed partial class MainWindow : Window
             var devices = entries.Select(read => read()).ToList();
             try
             {
-                config = config with { destination = drive, delete_after = delete.IsOn, marker = marker.Text, card_names = cardNames.Text, ignore_names = ignoreNames.Text, check_updates = checkUpdates.IsOn };
+                config = config with { destination = drive, marker = marker.Text, card_names = cardNames.Text, ignore_names = ignoreNames.Text, check_updates = checkUpdates.IsOn };
                 await Save(devices);
-                SetSource(card);
+                if (card != source) assign.Clear();
+                source = card;
                 folder = once.Text.Trim();
+                finished = false;
+                ShowPanels();
                 FillBoxes();
                 DrawDevices();
                 _ = UpdatePreview();
             }
             catch (EngineException problem)
             {
+                await PutBack(); // nothing was saved, so nothing on screen may change either
                 error.Text = problem.Message;
                 args.Cancel = true;
             }
@@ -742,7 +907,7 @@ public sealed partial class MainWindow : Window
             {
                 XamlRoot = Root.XamlRoot,
                 Title = "Stop the copy?",
-                Content = "Nothing will be deleted from the card unless it has already been verified.",
+                Content = closingNote,
                 PrimaryButtonText = "Stop and close",
                 CloseButtonText = "Keep copying",
             };

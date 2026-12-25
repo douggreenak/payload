@@ -43,7 +43,7 @@ ById "DeviceAuto" | Out-Null
 $go = ById "OffloadButton"
 Wait-For "the Offload button" { $go.Current.IsEnabled } | Out-Null
 (ById "LearnButton").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-$save = Wait-For "the Learn dialog" { Find $ui::NameProperty "Save" }
+$save = Wait-For "the Learn dialog" { Find $ui::NameProperty "Remember these" }
 ById "Learn0" | Out-Null
 Shot "windows-learn.png"
 $save.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
@@ -53,10 +53,18 @@ Start-Sleep -Seconds 2
 Wait-For "the Offload button again" { $go.Current.IsEnabled } | Out-Null
 "summary: $(Text 'Summary')"
 Shot "windows-ready.png"
+"button: $($go.Current.Name)"
 $go.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+# The card is set to be cleared, so Payload has to ask first and offer to keep the files.
+$delete = Wait-For "the question" { Find $ui::NameProperty "Copy, then delete" }
+Wait-For "the way to keep the files" { Find $ui::NameProperty "Copy only" } | Out-Null
+Shot "windows-confirm.png"
+$delete.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 Wait-For "the copy to finish" { (Text "Message") -like "Done.*" } | Out-Null
 "message: $(Text 'Message')"
 Shot "windows-done.png"
+(ById "AnotherButton").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+Wait-For "the main view" { (Text "Summary") -like "There are no*" } | Out-Null
 (ById "SettingsButton").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 $cancel = Wait-For "the dialog" { Find $ui::NameProperty "Cancel" }
 Shot "windows-settings.png"

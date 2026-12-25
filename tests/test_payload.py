@@ -38,7 +38,12 @@ class Base(unittest.TestCase):
         return path
 
     def run_offload(self, **kw):
-        return core.offload(self.card, self.drive, self.device, **kw)
+        """Plan and run one device's offload, as the engine does."""
+        device = {**core.DEVICE_DEFAULTS, **self.device}
+        flow = core.plan_all(self.card, self.drive, [device], device["name"],
+                             override=kw.pop("folder", ""))
+        kw.setdefault("delete_after", True)
+        return core.run(flow["source"], flow["destination"], flow["folders"], **kw)
 
 
 class OffloadTests(Base):
@@ -87,8 +92,8 @@ class OffloadTests(Base):
         video = self.put("DCIM/a.mp4")
         with self.assertRaises(core.Cancelled):
             self.run_offload(cancelled=lambda: True)
-        with mock.patch.object(core.os, "fsync", side_effect=OSError("drive gone")):
-            with self.assertRaises(OSError):
+        with mock.patch.object(core.os, "fsync", side_effect=OSError(28, "No space left")):
+            with self.assertRaisesRegex(core.PayloadError, "drive is full.*Nothing was deleted"):
                 self.run_offload()
         self.assertTrue(video.exists())
 
@@ -175,7 +180,10 @@ class PatternTests(Base):
         self.put("DCIM/a.mp4")
         os.utime(self.card / "DCIM/a.mp4", (1_778_586_000, 1_778_586_000))  # 2026-05-12
         device = {"name": name, "next": 1, **device}
-        return core.preview(self.card, self.drive, device, [{"name": n} for n in devices])
+        source, drive = self.card.resolve(), self.drive.resolve()
+        files = core.scan(source)
+        info = core.plan_batch(drive, files, device, [{"name": n} for n in devices])
+        return {**info, "from": core.common_folder(source, files)}
 
     def test_learns_styles_from_the_drive(self):
         for existing, expected in (
@@ -521,7 +529,7 @@ class EngineTests(Base):
         app.start(str(self.card), "Canon")
         app.worker.join()
         self.assertEqual(app.state()["job"]["state"], "done")
-        self.assertIn("copied and verified", app.job["message"])
+        self.assertIn("copied and checked", app.job["message"])
         self.assertEqual(core.load_config()["devices"][0]["next"], 14)
 
     def test_closing_mid_copy_deletes_nothing(self):
@@ -551,6 +559,178 @@ class EngineTests(Base):
             app.start(str(self.card), "Canon")
             app.worker.join()
         self.assertEqual(app.job["state"], "done")
+
+
+class HonestyTests(Base):
+    """What Payload says about copying and deleting has to be what it does."""
+
+    TWO = [{"name": "Mini", "recognise": "DJI*"}, {"name": "Canon", "recognise": "IMG*"}]
+
+    def setUp(self):
+        super().setUp()
+        self.app = engine.Engine()
+        self.app.save(str(self.drive), True, self.TWO)
+        for name in ("100MEDIA/DJI_0001.MP4", "100MEDIA/DJI_0002.MP4", "101CANON/IMG_0001.CR3"):
+            self.put("DCIM/" + name)
+
+    def on_card(self):
+        return sorted(p.name for p in self.card.rglob("*") if p.is_file())
+
+    def go(self, **kw):
+        self.app.start(str(self.card), **kw)
+        self.app.worker.join()
+        return self.app.job
+
+    def test_a_new_install_deletes_nothing(self):
+        self.assertFalse(core.DEFAULT_CONFIG["delete_after"])
+
+    def test_nothing_is_deleted_until_every_device_is_copied(self):
+        real = core._copy
+
+        def copy(src, dst, tick):
+            if src.name.startswith("IMG"):
+                self.app.cancel()
+            return real(src, dst, tick)
+        with mock.patch.object(core, "_copy", copy):
+            job = self.go()
+        self.assertEqual(job["state"], "error")
+        self.assertIn("Nothing was deleted from the card", job["message"])
+        self.assertIn("Finished and checked before this: Mini 1", job["message"])
+        self.assertIn("Canon 1 (INCOMPLETE)", job["message"])
+        self.assertEqual(len(self.on_card()), 3)
+
+    def test_cancel_stops_the_deleting(self):
+        real = core._delete
+
+        def delete(path):
+            real(path)
+            self.app.cancel()
+        with mock.patch.object(core, "_delete", delete):
+            job = self.go()
+        self.assertEqual(len(self.on_card()), 2)
+        self.assertIn("1 file deleted from the card, 2 still on it", job["message"])
+        self.assertTrue((self.drive / "Canon 1/IMG_0001.CR3").exists())
+
+    def test_the_choice_made_at_the_time_wins_over_the_setting(self):
+        job = self.go(delete=False)
+        self.assertIn("Nothing was deleted from the card.", job["message"])
+        self.assertEqual(len(self.on_card()), 3)
+        self.app.save(str(self.drive), False, self.TWO)
+        self.assertIn("3 files deleted", self.go(delete=True)["message"])
+        self.assertEqual(self.on_card(), [])
+
+    def test_a_card_that_changed_after_the_preview_is_not_touched(self):
+        token = self.app.preview(str(self.card))["token"]
+        self.put("DCIM/100MEDIA/DJI_0003.MP4")
+        with self.assertRaisesRegex(core.PayloadError, "has changed"):
+            self.app.start(str(self.card), token=token)
+        self.assertEqual(list(self.drive.iterdir()), [])
+        self.go(token=self.app.preview(str(self.card))["token"])
+        self.assertEqual(self.on_card(), [])
+
+    def test_preview_states_both_choices(self):
+        self.put("notes.txt")
+        info = self.app.preview(str(self.card), assign={"IMG_#|.CR3": ""})
+        self.assertEqual(info["keep"]["button"], "Copy 2 files")
+        self.assertIn("All 3 files stay", info["keep"]["fate"])
+        self.assertIn("2 files will be deleted", info["delete"]["fate"])
+        self.assertIn("The other file will stay", info["delete"]["fate"])
+        self.assertIn(info["to"], info["confirm"]["body"])
+        self.assertIn("not deleted, because it is not a photo or video: notes.txt", info["text"])
+
+    def test_the_from_path_covers_every_device(self):
+        self.assertEqual(self.app.preview(str(self.card))["from"], str((self.card / "DCIM").resolve()))
+
+    def test_devices_sharing_a_pattern_get_different_folders(self):
+        self.app.save(str(self.drive), True, [{**d, "pattern": "Footage {n}"} for d in self.TWO])
+        planned = self.app.preview(str(self.card))["folder"].split("; ")
+        self.assertEqual(sorted(planned), ["Footage 1", "Footage 2"])
+        self.go()
+        self.assertEqual(sorted(p.name for p in self.drive.iterdir()), sorted(planned))
+
+    def test_says_so_before_running_out_of_space(self):
+        with mock.patch("shutil.disk_usage", return_value=mock.Mock(free=10, total=20)):
+            info = self.app.preview(str(self.card))
+        self.assertFalse(info["ready"])
+        self.assertIn("Not enough space", info["warning"])
+
+    def test_points_out_files_already_on_the_drive(self):
+        self.assertNotIn("already", self.app.preview(str(self.card))["warning"])
+        self.go(delete=False)
+        self.assertIn("All of these files seem to be on the drive already",
+                      self.app.preview(str(self.card))["warning"])
+        (self.drive / "Mini 1").rename(self.drive / "Mini 1 (INCOMPLETE)")  # never verified
+        self.assertIn("1 of these 3 files", self.app.preview(str(self.card))["warning"])
+
+    def test_read_only_disks(self):
+        with mock.patch.object(core, "read_only", side_effect=lambda p: "drive" in str(p)[-5:]):
+            self.assertFalse(self.app.preview(str(self.card))["ready"])
+        with mock.patch.object(core, "read_only", side_effect=lambda p: "card" in str(p)[-4:]):
+            info = self.app.preview(str(self.card))
+        self.assertTrue(info["ready"])
+        self.assertIn("locked", info["warning"])
+
+    def test_a_drive_that_is_not_a_card_is_pointed_out(self):
+        self.assertNotIn("camera card", self.app.preview(str(self.card))["warning"])
+        shutil.rmtree(self.card / "DCIM")
+        self.put("Holiday/DJI_0001.MP4")
+        self.assertIn("does not look like a camera card", self.app.preview(str(self.card))["warning"])
+
+    def test_a_copy_that_vanished_keeps_the_original(self):
+        real, gone = core._clear_card, self.drive / "Mini 1/DJI_0001.MP4"
+
+        def clear(*args):
+            gone.unlink()
+            return real(*args)
+        with mock.patch.object(core, "_clear_card", clear):
+            job = self.go()
+        self.assertEqual(self.on_card(), ["DJI_0001.MP4"])
+        self.assertIn("no longer on the external drive", job["message"])
+
+    def test_many_problems_make_a_short_message(self):
+        for i in range(300):
+            self.put(f"DCIM/100MEDIA/DJI_{i + 10:04}.MP4")
+        with mock.patch.object(core, "_delete", side_effect=OSError(30, "Read-only file system")):
+            job = self.go()
+        self.assertLess(len(job["message"]), 700)
+        self.assertIn("300 more", job["message"])
+
+    def test_missing_pieces_are_named(self):
+        self.assertIn("SD card", self.app.preview("")["text"])
+        self.app.save("", True, [])
+        self.assertIn("external drive", self.app.preview(str(self.card))["text"])
+
+    def test_first_run_can_add_a_device_from_the_map(self):
+        self.app.save(str(self.drive), False, [])
+        info = self.app.preview(str(self.card))
+        self.assertEqual((info["ready"], info["flow"]["unassigned"]), (False, 3))
+        self.app.add_device("Mini")
+        with self.assertRaises(core.PayloadError):
+            self.app.add_device("mini")
+        self.assertTrue(self.app.preview(str(self.card), "Mini")["ready"])
+
+    def test_renaming_a_device_keeps_what_it_learned(self):
+        self.app.save(str(self.drive), True, [{"name": "A"}, {"name": "B"}])
+        self.go(device="A")
+        self.app.save(str(self.drive), True, [{"name": "B", "was": "A"}, {"name": "A", "was": "B"}])
+        learned = core.load_config()["learned"]
+        self.assertIn("DJI_#|.MP4", learned["B"])
+        self.assertNotIn("A", learned)
+
+    def test_checking_for_updates_does_not_hold_up_a_copy(self):
+        self.app.checking = True
+        self.assertEqual(self.go()["state"], "done")
+
+    def test_errors_are_in_plain_words(self):
+        with mock.patch.object(core, "_flush_to_disk", side_effect=OSError(27, "File too large")):
+            self.assertIn("FAT32", self.go()["message"])
+
+    def test_volume_that_is_the_destination_is_marked(self):
+        with mock.patch.object(core, "_mounted_paths", lambda: iter([str(self.card), str(self.drive)])), \
+                mock.patch.object(core, "same_volume", side_effect=lambda a, b: str(a) == str(b)):
+            volumes = {v["name"]: v for v in self.app.state()["volumes"]}
+        self.assertTrue(volumes["card"]["card"] and not volumes["card"]["drive"])
+        self.assertTrue(volumes["drive"]["drive"])
 
 
 class LearnTests(Base):
@@ -635,6 +815,13 @@ class LearnTests(Base):
         self.sorted_drive("Canon 7/IMG_0001.CR3")
         self.app.learn_apply(str(self.drive), self.answers(self.scan()))
         self.assertEqual(core.load_config()["destination"], str(self.drive))
+
+    def test_emptying_a_box_forgets(self):
+        rows = [{"keys": ["GH#|.MP4"], "device": "GoPro"}]
+        self.app.learn_apply(str(self.drive), rows)
+        reply = self.app.learn_apply(str(self.drive), [{**rows[0], "device": "", "suggested": "GoPro"}])
+        self.assertIn("Forgot 1", reply["message"])
+        self.assertEqual(core.load_config()["taught"], {"GoPro": []})
 
     def test_refuses_nothing_chosen_and_missing_folders(self):
         with self.assertRaises(core.PayloadError):

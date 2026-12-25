@@ -3,8 +3,12 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid x:Name="Root" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
         <ScrollViewer>
-            <StackPanel Spacing="12" Padding="24" MaxWidth="640">
+            <StackPanel Spacing="12" Padding="24,24,24,12" MaxWidth="680">
                 <Grid>
                     <TextBlock Text="Payload" Style="{StaticResource TitleTextBlockStyle}" />
                     <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
@@ -13,24 +17,53 @@
                     </StackPanel>
                 </Grid>
 
-                <TextBlock Text="Which device recorded this card?" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                <StackPanel x:Name="Welcome" Spacing="10" Visibility="Collapsed">
+                    <TextBlock Text="Welcome" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
+                    <TextBlock TextWrapping="Wrap" TextAlignment="Center" Text="Payload copies a camera card to your external drive, with a new numbered folder for each drone or camera. First it needs to know your devices." />
+                    <TextBlock TextWrapping="Wrap" TextAlignment="Center" Text="Already have sorted footage? Let Payload learn from it. If not, put in a card and name its device in the map below, or add your devices by hand." />
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                        <Button Content="Learn from my footage…" Style="{StaticResource AccentButtonStyle}" Click="Learn" />
+                        <Button Content="Add devices by hand…" Click="OpenSettings" />
+                    </StackPanel>
+                </StackPanel>
+
+                <TextBlock x:Name="DeviceTitle" Text="Which device recorded this card?" Style="{StaticResource BodyStrongTextBlockStyle}" />
                 <Grid x:Name="DeviceGrid" ColumnSpacing="8" RowSpacing="8" />
 
-                <ComboBox x:Name="CardBox" Header="SD card" HorizontalAlignment="Stretch" SelectionChanged="CardPicked" />
-                <ComboBox x:Name="DriveBox" Header="External drive" HorizontalAlignment="Stretch" SelectionChanged="DrivePicked" />
+                <ComboBox x:Name="CardBox" Header="Copy from (SD card)" HorizontalAlignment="Stretch" SelectionChanged="CardPicked" />
+                <ComboBox x:Name="DriveBox" Header="Copy to (external drive)" HorizontalAlignment="Stretch" SelectionChanged="DrivePicked" />
 
                 <StackPanel x:Name="FlowHost" Visibility="Collapsed" Spacing="8" Margin="0,8,0,0" />
-                <TextBlock x:Name="Summary" IsTextSelectionEnabled="True" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,8,0,0" />
-                <Button x:Name="OffloadButton" Content="Offload" HorizontalAlignment="Stretch" Height="44"
+                <TextBlock x:Name="Version" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.6" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Always in view, however long the map is: the full paths, what happens to the card, and the button. -->
+        <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Background="{ThemeResource LayerFillColorDefaultBrush}">
+            <StackPanel Spacing="8" Padding="24,12,24,16" MaxWidth="680">
+                <TextBlock x:Name="Summary" IsTextSelectionEnabled="True" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" />
+                <TextBlock x:Name="Warning" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Foreground="{ThemeResource SystemFillColorCautionBrush}" Visibility="Collapsed" />
+                <StackPanel x:Name="AfterPanel" Spacing="2">
+                    <RadioButtons x:Name="AfterChoice" Header="After copying" MaxColumns="2" SelectionChanged="AfterChosen">
+                        <RadioButton x:Name="KeepChoice" Content="Keep the files on the card" />
+                        <RadioButton x:Name="DeleteChoice" Content="Delete them from the card" />
+                    </RadioButtons>
+                    <TextBlock x:Name="FateText" TextWrapping="Wrap" />
+                </StackPanel>
+                <Button x:Name="OffloadButton" Content="Copy" HorizontalAlignment="Stretch" Height="44"
                         Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="Offload" />
                 <StackPanel x:Name="JobPanel" Spacing="8" Visibility="Collapsed">
+                    <TextBlock x:Name="JobNote" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" />
                     <TextBlock x:Name="Status" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     <ProgressBar x:Name="Progress" Maximum="1" />
                     <Button x:Name="CancelButton" Content="Cancel" HorizontalAlignment="Center" Click="CancelCopy" />
                 </StackPanel>
                 <TextBlock x:Name="Message" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" IsTextSelectionEnabled="True" />
-                <TextBlock x:Name="Version" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.6" />
+                <StackPanel x:Name="DonePanel" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Visibility="Collapsed">
+                    <Button x:Name="OpenFolderButton" Content="Open folder" Click="OpenResult" />
+                    <Button x:Name="AnotherButton" Content="Copy another card" Click="Another" />
+                </StackPanel>
             </StackPanel>
-        </ScrollViewer>
+        </Border>
     </Grid>
 </Window>

@@ -50,18 +50,24 @@ class Picker:
     def _rebuild(self):
         self.filling = True
         known = [v["path"] for v in self.volumes]
-        labels = ["Choose one…" if self.volumes else self.empty] + [v["label"] for v in self.volumes]
-        self.paths = [""] + known
+        labels = [v["name"] for v in self.volumes]
+        self.paths = list(known)
+        if not self.path:  # never leave "Choose one…" showing while something is chosen
+            labels.insert(0, "Choose one…" if self.volumes else self.empty)
+            self.paths.insert(0, "")
         if self.path and self.path not in known:
             self.paths.append(self.path)
             labels.append(self.path)
         self.combo.set_model(Gtk.StringList.new(labels))
         self.combo.set_selected(self.paths.index(self.path) if self.path in self.paths else 0)
+        room = next((f" · {size_text(v['free'])} free" for v in self.volumes
+                     if v["path"] == self.path and not v["card"]), "")
+        self.combo.set_subtitle(GLib.markup_escape_text(self.path + room))
         self.filling = False
 
     def _selected(self, *_):
         index = self.combo.get_selected()
-        if not self.filling and 0 < index < len(self.paths):
+        if not self.filling and index < len(self.paths) and self.paths[index] != self.path:
             self.choose(self.paths[index])
 
 
@@ -80,6 +86,7 @@ def choose_folder(window, title, done):
 PALETTE = ["#3584e4", "#e66100", "#26a269", "#9141ac", "#c01c28", "#1c71d8", "#865e3c", "#613583"]
 ROW, COMPACT, GAP = 64, 46, 10
 MANY = 6  # more groups than this and the rows get shorter
+CHOOSE, LEAVE, NEW = "Choose a device…", "Leave on card", "New device…"
 
 
 def size_text(n):
@@ -125,9 +132,9 @@ class Lines(Gtk.Widget):
 class Flow(Gtk.Box):
     """Shows which files go to which device, and which new folder each device gets."""
 
-    def __init__(self, on_assign):
+    def __init__(self, on_assign, on_new):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False)
-        self.on_assign = on_assign
+        self.on_assign, self.on_new = on_assign, on_new
         top = Gtk.Box(spacing=8)
         top.append(Gtk.Label(label="Where the files go", xalign=0, css_classes=["heading"]))
         self.count = Gtk.Label(xalign=0, css_classes=["dim-label"])
@@ -162,7 +169,7 @@ class Flow(Gtk.Box):
     def _node(self, style, title, lines, extra=None):
         if self.row < ROW:  # compact: one caption line
             lines = [" · ".join(line for line in lines if line)]
-        card = Gtk.Box(spacing=8, css_classes=["card", style], height_request=self.row,
+        card = Gtk.Box(tooltip_text="\n".join([title, *lines]), spacing=8, css_classes=["card", style], height_request=self.row,
                        margin_top=0, valign=Gtk.Align.START)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True,
                        valign=Gtk.Align.CENTER, margin_start=10, margin_end=6)
@@ -183,7 +190,7 @@ class Flow(Gtk.Box):
             self._clear(box)
         self.last = flow
         total = sum(g["count"] for g in flow["groups"])
-        self.count.set_text(f"{len(flow['groups'])} groups · {files_text(total)}"
+        self.count.set_text(f"{len(flow['groups'])} kinds of file · {files_text(total)}"
                             if len(flow["groups"]) > 1 else "")
         groups, folders = flow["groups"], flow["folders"]
         self.row = COMPACT if len(groups) > MANY else ROW
@@ -193,13 +200,13 @@ class Flow(Gtk.Box):
         has_left = flow["left"] > 0
         links = []
         for i, g in enumerate(groups):
-            options = ["Leave on card"] + names
+            options = [*names, LEAVE, NEW]
             if not g["device"] and g["how"] != "skipped":
-                options = ["Choose a device…"] + options
+                options = [CHOOSE] + options
             if g["device"]:
                 chosen = options.index(g["device"])
             else:
-                chosen = options.index("Leave on card") if g["how"] == "skipped" else 0
+                chosen = options.index(LEAVE) if g["how"] == "skipped" else 0
             drop = Gtk.DropDown.new_from_strings(options)
             drop.set_selected(chosen)
             drop.set_valign(Gtk.Align.CENTER)
@@ -227,20 +234,24 @@ class Flow(Gtk.Box):
 
     def _picked(self, drop, _, key, options):
         choice = options[drop.get_selected()]
-        if choice == "Choose a device…":
-            return
-        self.on_assign(key, "" if choice == "Leave on card" else choice)
+        if choice == NEW:
+            self.on_new(key)
+        elif choice != CHOOSE:
+            self.on_assign(key, "" if choice == LEAVE else choice)
 
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Payload", default_width=620, default_height=820)
+        super().__init__(application=app, title="Payload", default_width=640, default_height=860)
         self.engine = Engine()
         self.device = ""
         self.config = None
         self.volumes = []
         self.running = False
-        self.delete_after = True
+        self.delete_after = False
+        self.info = None  # the preview on screen
+        self.awake = 0
+        self.finished = False  # showing what the last copy did, until the user moves on
         self.assign = {}  # file group -> device ("" = leave on card), chosen by the user
         self.folder_name = ""  # a name typed in Settings, for the next offload only
         self.ready = False
@@ -268,48 +279,99 @@ class Window(Adw.ApplicationWindow):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=18,
                        margin_bottom=18, margin_start=12, margin_end=12)
 
-        devices = Adw.PreferencesGroup(title="Which device recorded this card?")
+        self.welcome = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, visible=False)
+        self.welcome.append(Gtk.Label(label="Welcome to Payload", css_classes=["title-2"]))
+        intro = self._label()
+        intro.set_text(
+            "Payload copies a camera card to your external drive, with a new numbered folder for "
+            "each drone or camera. First it needs to know your devices.\n\n"
+            "Already have sorted footage? Let Payload learn from it. If not, put in a card and "
+            "name its device in the map below, or add your devices by hand.")
+        self.welcome.append(intro)
+        choices = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        teach = Gtk.Button(label="Learn from my footage…", css_classes=["suggested-action", "pill"])
+        teach.connect("clicked", lambda _: self.open_learn())
+        by_hand = Gtk.Button(label="Add devices by hand…", css_classes=["pill"])
+        by_hand.connect("clicked", lambda _: self.open_settings(at_devices=True))
+        choices.append(teach)
+        choices.append(by_hand)
+        self.welcome.append(choices)
+        page.append(self.welcome)
+
+        self.devices_group = Adw.PreferencesGroup(title="Which device recorded this card?")
         self.device_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8,
                                       row_spacing=8, homogeneous=True, max_children_per_line=4,
                                       min_children_per_line=2)
-        devices.add(self.device_box)
-        page.append(devices)
+        self.devices_group.add(self.device_box)
+        page.append(self.devices_group)
 
-        self.card = Picker("SD card", self.refresh_preview)
-        self.drive = Picker("External drive", self.settings_changed)
+        self.card = Picker("Copy from (SD card)", self.card_chosen)
+        self.drive = Picker("Copy to (external drive)", self.settings_changed)
         self.places = Adw.PreferencesGroup()
         self.places.add(self.card.combo)
         self.places.add(self.drive.combo)
         page.append(self.places)
 
-        self.flow = Flow(self._assigned)
+        self.flow = Flow(self._assigned, self.new_device)
         page.append(self.flow)
         self.summary = self._label()
         self.summary.set_selectable(True)
         self.summary.set_focusable(False)
-        page.append(self.summary)
-        self.go = Gtk.Button(label="Offload", sensitive=False)
+        self.warning = self._label()
+        self.warning.add_css_class("warning")
+
+        # Always in view, however long the map is: the full paths, what happens to the
+        # card, and the button.
+        foot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=10,
+                       margin_bottom=14, margin_start=12, margin_end=12)
+        foot.append(self.summary)
+        foot.append(self.warning)
+        self.after = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.after.append(Gtk.Label(label="After copying", css_classes=["heading"]))
+        radios = Gtk.Box(spacing=18, halign=Gtk.Align.CENTER)
+        self.keep_radio = Gtk.CheckButton(label="Keep the files on the card", active=True)
+        self.delete_radio = Gtk.CheckButton(label="Delete them from the card", group=self.keep_radio)
+        self.delete_radio.connect("toggled", self._after_chosen)
+        radios.append(self.keep_radio)
+        radios.append(self.delete_radio)
+        self.after.append(radios)
+        self.fate = self._label()
+        self.after.append(self.fate)
+        foot.append(self.after)
+        self.go = Gtk.Button(label="Copy", sensitive=False)
         self.go.add_css_class("suggested-action")
         self.go.add_css_class("pill")
         self.go.connect("clicked", lambda _: self.offload())
-        page.append(self.go)
+        foot.append(self.go)
 
         self.job_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False)
-        self.status = self._label()
-        self.status.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        self.note = self._label()
+        self.status = Gtk.Label(ellipsize=Pango.EllipsizeMode.MIDDLE)
         self.bar = Gtk.ProgressBar(show_text=True)
-        cancel = Gtk.Button(label="Cancel", halign=Gtk.Align.CENTER)
-        cancel.connect("clicked", lambda _: self.engine.cancel())
-        for widget in (self.status, self.bar, cancel):
+        self.cancel_button = Gtk.Button(label="Cancel", halign=Gtk.Align.CENTER)
+        self.cancel_button.connect("clicked", lambda _: self.engine.cancel())
+        for widget in (self.note, self.status, self.bar, self.cancel_button):
             self.job_box.append(widget)
-        page.append(self.job_box)
+        foot.append(self.job_box)
         self.message = self._label()
-        page.append(self.message)
+        self.message.set_selectable(True)
+        self.message.set_focusable(False)
+        self.message.set_visible(False)
+        foot.append(self.message)
+        self.done_box = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, visible=False)
+        show = Gtk.Button(label="Open folder")
+        show.connect("clicked", lambda _: self.open_result())
+        self.done_box.append(show)
+        again = Gtk.Button(label="Copy another card")
+        again.connect("clicked", lambda _: self.card_chosen())
+        self.done_box.append(again)
+        foot.append(self.done_box)
 
         scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
-        scroller.set_child(Adw.Clamp(maximum_size=600, child=page))
-        view = Adw.ToolbarView(content=scroller)
+        scroller.set_child(Adw.Clamp(maximum_size=640, child=page))
+        view = Adw.ToolbarView(content=scroller, bottom_bar_style=Adw.ToolbarStyle.RAISED_BORDER)
         view.add_top_bar(header)
+        view.add_bottom_bar(Adw.Clamp(maximum_size=640, child=foot))
         self.set_content(view)
 
     def _label(self):
@@ -323,10 +385,37 @@ class Window(Adw.ApplicationWindow):
         if style:
             self.message.add_css_class(style)
         self.message.set_text(text)
+        self.message.set_visible(bool(text))
+
+    def open_result(self):
+        Gtk.FileLauncher(file=Gio.File.new_for_path(self.result_folder)).launch(self, None, None)
+
+    def _after_chosen(self, button):
+        """Remember what to do with the card; the plan itself does not change."""
+        self.show_fate()
+        if button.get_active() != self.delete_after:
+            self.delete_after = button.get_active()
+            self.save_settings()
+
+    def show_fate(self):
+        """Say what this offload does to the card, and put it on the button too."""
+        delete = self.delete_radio.get_active()
+        self.fate.remove_css_class("error")
+        self.fate.remove_css_class("dim-label")
+        self.fate.add_css_class("error" if delete and self.ready else "dim-label")
+        if self.info:
+            words = self.info["delete" if delete else "keep"]
+            self.fate.set_text(words["fate"])
+            self.go.set_label(words["button"])
+        else:
+            self.fate.set_text("")
+            self.go.set_label("Copy")
 
     def draw_devices(self):
         self.device_box.remove_all()
         names = [d["name"] for d in self.config["devices"]]
+        self.welcome.set_visible(not names)
+        self.devices_group.set_visible(bool(names))
         if self.device not in names:
             self.device = ""
         group = None
@@ -341,14 +430,47 @@ class Window(Adw.ApplicationWindow):
     def _device_toggled(self, button, name):
         if button.get_active():
             self.device = name
-            self.folder_name = ""
-            self.assign = {}
-            self.refresh_preview()
+            self.card_chosen()
 
     def _assigned(self, key, device):
         if self.assign.get(key) != device:
             self.assign[key] = device
             self.refresh_preview()
+
+    def new_device(self, key):
+        """Ask for the name of a device that is not listed yet, and give it these files."""
+        entry = Gtk.Entry(placeholder_text="For example DJI Mini 2", activates_default=True)
+        ask = Adw.AlertDialog(heading="What recorded these files?",
+                              body="Payload will add it as a device and remember how it names files.",
+                              extra_child=entry)
+        ask.add_response("cancel", "Cancel")
+        ask.add_response("add", "Add device")
+        ask.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
+        ask.set_default_response("add")
+        self.device_dialog, self.device_entry = ask, entry
+
+        def answered(_, response):
+            if response == "add":
+                try:
+                    name = self.engine.add_device(entry.get_text())["name"]
+                    self.config = core.load_config()
+                    self.assign[key] = name
+                    self.draw_devices()
+                    self.say("")
+                except (core.PayloadError, OSError) as e:
+                    self.say(str(e), "error")
+            self.refresh_preview()  # also puts the drop-down back if nothing was added
+        ask.connect("response", answered)
+        ask.present(self)
+        entry.grab_focus()
+
+    def card_chosen(self):
+        """A different card: choices made for the last one do not apply to it."""
+        self.assign, self.folder_name = {}, ""
+        self.finished = False
+        self.say("")
+        self.show_job({"state": "idle"})
+        self.refresh_preview()
 
     # ---------------------------------------------------------------- state
 
@@ -360,6 +482,7 @@ class Window(Adw.ApplicationWindow):
             self.config = dict(core.DEFAULT_CONFIG)
         self.loading = True
         self.delete_after = self.config["delete_after"]
+        (self.delete_radio if self.delete_after else self.keep_radio).set_active(True)
         self.drive.show(self.config["destination"])
         self.loading = False
         self.draw_devices()
@@ -376,17 +499,29 @@ class Window(Adw.ApplicationWindow):
 
     def apply(self, state):
         volumes = state["volumes"]
-        if [v["label"] for v in volumes] != [v["label"] for v in self.volumes]:
-            replugged = [v["path"] for v in volumes] != [v["path"] for v in self.volumes]
+        if volumes != self.volumes:
+            was = {v["path"]: v for v in self.volumes}
+            now = {v["path"]: v for v in volumes}
             self.volumes = volumes
-            self.card.fill(volumes, "No card detected yet")
-            self.drive.fill([v for v in volumes if not v["card"]], "No drive detected")
-            if replugged:
+            replugged = list(was) != list(now)
+            before = self.card.path
+            path = before
+            if not self.running and replugged:
+                if path in was and path not in now:
+                    path = ""  # the card was taken out
                 cards = [v["path"] for v in volumes if v["card"]]
-                if not self.running and len(cards) == 1:
-                    self.card.show(cards[0])
-                    self.folder_name = ""
-                    self.assign = {}
+                if len(cards) == 1:
+                    path = cards[0]
+            self.card.path = path
+            self.card.fill([v for v in volumes if not v["drive"]], "No card found yet")
+            self.drive.fill([v for v in volumes if not v["card"]], "No drive found yet")
+            if path != before:
+                self.assign, self.folder_name = {}, ""
+                if path:  # the last card's result does not belong to this one
+                    self.finished = False
+                    self.say("")
+            # A different card can turn up under the same name.
+            if replugged or was.get(path, {}).get("free") != now.get(path, {}).get("free"):
                 self.refresh_preview()
         self.show_job(state["job"])
         self.show_update(state["update"])
@@ -428,12 +563,28 @@ class Window(Adw.ApplicationWindow):
     def show_job(self, job):
         was, self.running = self.running, job["state"] == "running"
         self.job_box.set_visible(self.running)
-        self.go.set_visible(not self.running)
+        if was and job["state"] == "done":
+            self.finished = True
+        idle = not self.running and not self.finished
+        self.go.set_visible(idle)
+        self.done_box.set_visible(self.finished)
+        self.summary.set_visible(idle)
+        if not idle:
+            self.warning.set_visible(False)
+        self.after.set_visible(idle)
         for widget in (self.device_box, self.places, self.edit_button, self.learn_button,
-                       self.flow):
+                       self.flow, self.welcome):
             widget.set_sensitive(not self.running)
+        if self.running and not self.awake:
+            self.awake = self.get_application().inhibit(
+                self, Gtk.ApplicationInhibitFlags.SUSPEND, "Copying footage")
+        elif not self.running and self.awake:
+            self.get_application().uninhibit(self.awake)
+            self.awake = 0
         if self.running:
-            self.summary.set_text("Do not unplug the card or the drive.")
+            self.job = job
+            self.note.set_text(job["note"])
+            self.cancel_button.set_sensitive(job["phase"] != "Stopping…")
             self.status.set_text(f"{job['phase']} {job['file']}")
             self.bar.set_fraction(job["done"] / job["total"])
             self.say("")
@@ -443,19 +594,25 @@ class Window(Adw.ApplicationWindow):
             self.say(job["message"], "success" if good else "error")
             self.config = core.load_config()
             if job["state"] == "done":
+                self.result_folder = result["open"]
                 self.folder_name = ""
                 self.assign = {}
             self.refresh_preview()
 
-    def settings_changed(self):
-        if getattr(self, "loading", False) or self.config is None:
-            return
+    def save_settings(self):
+        self.finished = False
         try:
             self.engine.save(self.drive.path, self.delete_after, self.config["devices"])
-            self.config = core.load_config()
             self.say("")
         except (core.PayloadError, OSError) as e:
             self.say(str(e), "error")
+        self.config = core.load_config()
+        self.drive.show(self.config["destination"])  # what is on screen is what is saved
+
+    def settings_changed(self):
+        if getattr(self, "loading", False) or self.config is None:
+            return
+        self.save_settings()
         self.refresh_preview()
 
     def refresh_preview(self):
@@ -463,27 +620,28 @@ class Window(Adw.ApplicationWindow):
         mine = self.sequence
         self.ready = False
         self.go.set_sensitive(False)
-        if self.running:
+        if self.running or not self.config:
             return
-        if self.config and not self.config["devices"]:
-            self.summary.set_text("No devices yet. Press Learn and pick the folder your footage is in, "
-                                  "or add one in Settings.")
-            return
-        if not (self.config and self.card.path and self.config["destination"]):
+        if self.finished:  # do not offer the same card again right beside "Done"
             self.flow.set_visible(False)
-            self.summary.set_text("Choose the card and the drive.")
+            self.summary.set_text("")
+            self.warning.set_visible(False)
             return
-        self.summary.set_text("Reading the card…")
+        self.summary.set_text("Reading the card…" if self.card.path else "")
         source, device, folder = self.card.path, self.device, self.folder_name
         assign = dict(self.assign)
         names = [d["name"] for d in self.config["devices"]]
 
         def show(info, error):
-            if mine != self.sequence:
+            if mine != self.sequence or self.running:
                 return
+            self.info = info
             self.summary.set_text(error or info["text"])
+            self.warning.set_text(info["warning"] if info else "")
+            self.warning.set_visible(bool(self.warning.get_text()))
             self.ready = bool(info and info["ready"])
             self.go.set_sensitive(self.ready)
+            self.show_fate()
             if info:
                 self.flow.show(info["flow"], names)
             else:
@@ -491,21 +649,49 @@ class Window(Adw.ApplicationWindow):
         in_background(lambda: self.engine.preview(source, device, folder, assign), show)
 
     def offload(self):
+        """Start the copy. If files would be deleted, say so first and offer to keep them."""
         if not self.ready:
             return
-        self.go.set_sensitive(False)
-        try:
-            self.engine.start(self.card.path, self.device, self.folder_name, dict(self.assign))
-        except core.PayloadError as e:
-            self.say(str(e), "error")
+        if not self.delete_radio.get_active():
+            self.begin(False)
             return
-        self.running = True  # so a very quick job still reports its result
-        self.show_job(self.engine.job)
+        words = self.info["confirm"]
+        details = Gtk.Label(label=words["body"], wrap=True, xalign=0)
+        details.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        ask = Adw.AlertDialog(heading=words["title"], extra_child=details)
+        ask.add_response("delete", "Copy, then delete from card")
+        ask.add_response("keep", "Copy only, delete nothing")
+        ask.add_response("cancel", "Cancel")
+        ask.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        ask.set_default_response("keep")
+        ask.set_close_response("cancel")
+        self.confirm_dialog = ask
+
+        def answered(_, response):
+            if response != "cancel":
+                self.begin(response == "delete")
+        ask.connect("response", answered)
+        ask.present(self)
+
+    def begin(self, delete):
+        self.ready = False
+        self.go.set_sensitive(False)
+        source, device, folder = self.card.path, self.device, self.folder_name
+        assign, token = dict(self.assign), self.info["token"]
+
+        def started(_, error):
+            if error:
+                self.say(error, "error")
+                self.refresh_preview()
+            else:
+                self.running = True  # so a very quick job still reports its result
+                self.show_job(self.engine.job)
+        in_background(lambda: self.engine.start(source, device, folder, assign, delete, token), started)
 
     # ---------------------------------------------------------------- learning
 
     def open_learn(self):
-        choose_folder(self, "Choose a folder that holds footage you have sorted before", self.learn_from)
+        choose_folder(self, "Choose a folder of footage you have already sorted", self.learn_from)
 
     def learn_from(self, folder):
         self.say("Looking through the folder…")
@@ -553,7 +739,7 @@ class Window(Adw.ApplicationWindow):
 
         error = self._label()
         error.add_css_class("error")
-        save = Gtk.Button(label="Save", sensitive=bool(entries))
+        save = Gtk.Button(label="Remember these", sensitive=bool(entries))
         save.add_css_class("suggested-action")
         self.learn_save = save
 
@@ -567,6 +753,7 @@ class Window(Adw.ApplicationWindow):
                 return
             self.config = core.load_config()
             self.assign = {}
+            self.finished = False
             self.loading = True
             self.drive.show(self.config["destination"])
             self.loading = False
@@ -590,8 +777,8 @@ class Window(Adw.ApplicationWindow):
 
     # ---------------------------------------------------------------- devices
 
-    def open_settings(self):
-        dialog = Adw.PreferencesDialog(title="Settings", content_height=680, content_width=620)
+    def open_settings(self, at_devices=False):
+        dialog = Adw.Dialog(title="Settings", content_height=720, content_width=620)
         page = Adw.PreferencesPage()
         chosen = {"card": self.card.path, "drive": self.drive.path}
 
@@ -613,13 +800,6 @@ class Window(Adw.ApplicationWindow):
             row.add_suffix(button)
             places.add(row)
         page.add(places)
-
-        safety = Adw.PreferencesGroup(title="After copying")
-        delete = Adw.SwitchRow(title="Delete from card after verifying",
-                               subtitle="Only once every copy has been checked",
-                               active=self.delete_after)
-        safety.add(delete)
-        page.add(safety)
 
         updates = Adw.PreferencesGroup(
             title="Updates",
@@ -673,11 +853,14 @@ class Window(Adw.ApplicationWindow):
             description="Leave the pattern blank to follow how the drive is already organised. "
                         "Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; "
                         "use / for folders inside folders.\n\n"
-                        + GLib.markup_escape_text(self.engine.found()["text"]))
+                        "Looking at the drive…")
+        plain = group.get_description().removesuffix("Looking at the drive…")
+        in_background(self.engine.found, lambda found, problem: group.set_description(
+            plain + GLib.markup_escape_text(found["text"] if found else problem)))
         page.add(group)
         rows = []
 
-        def add(device, expanded=False):
+        def add(device, expanded=False, known=False):
             row = Adw.ExpanderRow(expanded=expanded)
             name = Adw.EntryRow(title="Device name", text=device["name"])
             number = Adw.SpinRow.new_with_range(1, 100000, 1)
@@ -697,7 +880,7 @@ class Window(Adw.ApplicationWindow):
                 row.set_title(GLib.markup_escape_text(name.get_text() or "New device"))
             name.connect("changed", retitle)
             retitle()
-            item = (name, number, pattern, skip, keep, recognise)
+            item = (name, number, pattern, skip, keep, recognise, device["name"] if known else None)
             remove = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER,
                                 tooltip_text="Remove device")
             remove.add_css_class("flat")
@@ -707,7 +890,7 @@ class Window(Adw.ApplicationWindow):
             rows.append(item)
 
         for device in self.config["devices"]:
-            add(device)
+            add(device, known=True)
 
         actions = Adw.PreferencesGroup()
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
@@ -729,19 +912,23 @@ class Window(Adw.ApplicationWindow):
         def commit(_):
             devices = [{"name": name.get_text(), "next": int(number.get_value()),
                         "pattern": pattern.get_text(), "skip": skip.get_text(),
-                        "keep_folders": keep.get_active(), "recognise": recognise.get_text()}
-                       for name, number, pattern, skip, keep, recognise in rows]
+                        "keep_folders": keep.get_active(), "recognise": recognise.get_text(),
+                        "was": was}
+                       for name, number, pattern, skip, keep, recognise, was in rows]
             try:
-                self.engine.save(chosen["drive"], delete.get_active(), devices,
+                self.engine.save(chosen["drive"], self.delete_after, devices,
                                  marker.get_text(), card_names.get_text(), ignore_names.get_text(),
                                  check_updates.get_active())
             except (core.PayloadError, OSError) as problem:
                 error.set_text(str(problem))
+                error.set_visible(True)
                 return
             self.config = core.load_config()
-            self.delete_after = delete.get_active()
+            if chosen["card"] != self.card.path:
+                self.assign = {}
             self.folder_name = name_once.get_text().strip()
-            self.drive.show(chosen["drive"])
+            self.finished = False
+            self.drive.show(self.config["destination"])
             self.card.show(chosen["card"])
             self.draw_devices()
             self.refresh_preview()
@@ -749,12 +936,28 @@ class Window(Adw.ApplicationWindow):
         save.connect("clicked", commit)
         buttons.append(more)
         buttons.append(common)
-        buttons.append(save)
         actions.add(buttons)
-        actions.add(error)
         page.add(actions)
-        dialog.add(page)
+
+        # Save stays in view: changes made higher up are lost without it.
+        foot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=8,
+                       margin_bottom=12, margin_start=12, margin_end=12)
+        error.set_visible(False)
+        foot.append(error)
+        ends = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        cancel = Gtk.Button(label="Cancel", css_classes=["pill"])
+        cancel.connect("clicked", lambda _: dialog.close())
+        save.add_css_class("pill")
+        ends.append(cancel)
+        ends.append(save)
+        foot.append(ends)
+        view = Adw.ToolbarView(content=page, bottom_bar_style=Adw.ToolbarStyle.RAISED_BORDER)
+        view.add_top_bar(Adw.HeaderBar())
+        view.add_bottom_bar(foot)
+        dialog.set_child(view)
         dialog.present(self)
+        if at_devices:
+            GLib.timeout_add(300, lambda: more.grab_focus() and False)
 
     # ---------------------------------------------------------------- closing
 
@@ -762,8 +965,7 @@ class Window(Adw.ApplicationWindow):
         if not self.engine.busy():
             return False
         ask = Adw.AlertDialog(heading="Stop the copy?",
-                              body="Nothing will be deleted from the card unless it has "
-                                   "already been verified.")
+                              body=self.job["closing"])
         ask.add_response("keep", "Keep copying")
         ask.add_response("stop", "Stop and close")
         ask.set_response_appearance("stop", Adw.ResponseAppearance.DESTRUCTIVE)

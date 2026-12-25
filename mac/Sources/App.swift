@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !model.running { return true }
         let alert = NSAlert()
         alert.messageText = "Stop the copy?"
-        alert.informativeText = "Nothing will be deleted from the card unless it has already been verified."
+        alert.informativeText = model.closing
         alert.addButton(withTitle: "Keep Copying")
         alert.addButton(withTitle: "Stop and Quit")
         return alert.runModal() == .alertSecondButtonReturn

@@ -14,8 +14,15 @@ final class Model: ObservableObject {
     @Published var source = ""
     @Published var destination = ""
     @Published var folder = ""
-    @Published var deleteAfter = true
-    @Published var summary = "Choose the device, the card and the drive."
+    @Published var deleteAfter = false
+    @Published var summary = ""
+    @Published var info: Preview?
+    @Published var finished = false  // showing what the last copy did, until the user moves on
+    @Published var asking = false    // the question before a copy that deletes
+    @Published var naming: Naming?   // files waiting for the name of a new device
+    @Published var note = ""
+    var closing = ""
+    private var resultFolder = ""
     @Published var ready = false
     @Published var running = false
     @Published var progress = 0.0
@@ -24,6 +31,11 @@ final class Model: ObservableObject {
     @Published var messageIsGood = false
     @Published var editing = false
     @Published var lesson: Lesson?
+
+    struct Naming: Identifiable {
+        var id: String { key }
+        var key: String
+    }
 
     struct Lesson: Identifiable {
         let id = UUID()
@@ -114,13 +126,25 @@ final class Model: ObservableObject {
                 updatePreview()
             }
             if state.volumes != volumes {
-                let replugged = state.volumes.map(\.path) != volumes.map(\.path)
+                let old = volumes
+                let replugged = state.volumes.map(\.path) != old.map(\.path)
                 volumes = state.volumes
-                if replugged {
+                var path = source
+                if replugged && !running {
+                    let gone = old.contains { $0.path == path } && !volumes.contains { $0.path == path }
+                    if gone { path = "" }  // the card was taken out
                     let cards = volumes.filter(\.card)
-                    if !running && cards.count == 1 { source = cards[0].path; folder = ""; assign = [:] }
-                    updatePreview()
+                    if cards.count == 1 { path = cards[0].path }
                 }
+                if path != source {
+                    source = path
+                    folder = ""
+                    assign = [:]
+                    if !path.isEmpty { finished = false; say("") }  // the result was the last card's
+                }
+                // A different card can turn up under the same name.
+                let free = { (list: [Volume]) in list.first { $0.path == path }?.free }
+                if replugged || free(old) != free(volumes) { updatePreview() }
             }
             show(state.job)
             offerUpdate(state.update)
@@ -142,17 +166,51 @@ final class Model: ObservableObject {
         let was = running
         running = job.state == "running"
         if running {
-            summary = "Do not unplug the card or the drive."
+            note = job.note ?? ""
+            closing = job.closing ?? ""
             status = "\(job.phase ?? "") \(job.file ?? "")"
             progress = (job.done ?? 0) / max(job.total ?? 1, 1)
             say("")
         } else if was {
             say(job.message ?? "", good: job.state == "done" && (job.result?.problems ?? []).isEmpty)
+            finished = job.state == "done"
+            resultFolder = job.result?.open ?? ""
             Task {
                 if let state = try? await engine.send("state", as: EngineState.self) { take(state.config) }
                 if job.state == "done" { folder = ""; assign = [:] }
                 updatePreview()
             }
+        }
+    }
+
+    /// Something else is being worked on now, so what the last copy did can go.
+    func moveOn() {
+        assign = [:]
+        folder = ""
+        finished = false
+        say("")
+        updatePreview()
+    }
+
+    func openResult() { NSWorkspace.shared.open(URL(fileURLWithPath: resultFolder)) }
+
+    func setDelete(_ delete: Bool) {
+        deleteAfter = delete
+        Task {
+            do { try await save() } catch { say(error.localizedDescription) }
+        }
+    }
+
+    /// Add a device that is not listed yet, and give it these files. Returns what went wrong, or nil.
+    func addDevice(_ name: String, for key: String) async -> String? {
+        do {
+            let added = try await engine.send("add_device", ["name": name], as: Added.self)
+            take(try await engine.send("state", as: EngineState.self).config)
+            assign[key] = added.name
+            updatePreview()
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 
@@ -166,16 +224,29 @@ final class Model: ObservableObject {
             "check_updates": checkUpdates,
             "devices": (list ?? devices).map {
                 ["name": $0.name, "next": $0.next, "pattern": $0.pattern, "skip": $0.skip,
-                 "keep_folders": $0.keep_folders, "recognise": $0.recognise] as [String: Any]
+                 "keep_folders": $0.keep_folders, "recognise": $0.recognise,
+                 "was": $0.was ?? ""] as [String: Any]
             },
         ], as: Empty.self)
         take(try await engine.send("state", as: EngineState.self).config)
     }
 
+    /// Put back what is really saved, after a save that failed.
+    func reload() async {
+        guard let config = try? await engine.send("state", as: EngineState.self).config else { return }
+        take(config)
+        destination = config.destination
+        deleteAfter = config.delete_after
+    }
+
     func settingsChanged() {
         guard loaded else { return }
+        finished = false
         Task {
-            do { try await save(); say("") } catch { say(error.localizedDescription) }
+            do { try await save(); say("") } catch {
+                await reload()
+                say(error.localizedDescription)
+            }
             updatePreview()
         }
     }
@@ -193,7 +264,7 @@ final class Model: ObservableObject {
     }
 
     func learn() {
-        guard let folder = chooseFolder("Choose a folder that holds footage you have sorted before") else { return }
+        guard let folder = chooseFolder("Choose a folder of footage you have already sorted") else { return }
         learn(from: folder)
     }
 
@@ -221,6 +292,7 @@ final class Model: ObservableObject {
             take(config)
             destination = config.destination
             assign = [:]
+            finished = false
             say(reply.message, good: true)
             updatePreview()
             return nil
@@ -234,35 +306,40 @@ final class Model: ObservableObject {
         let mine = sequence
         ready = false
         if running { return }
-        if devices.isEmpty {
-            summary = "No devices yet. Press Learn and pick the folder your footage is in, or add one in Settings."
-            return
-        }
-        if source.isEmpty || destination.isEmpty {
+        if finished {  // do not offer the same card again right beside "Done"
             flow = nil
-            summary = "Choose the card and the drive."
+            info = nil
+            summary = ""
             return
         }
-        summary = "Reading the card…"
+        summary = source.isEmpty ? "" : "Reading the card…"
         Task {
             do {
                 let preview = try await engine.send("preview", ["source": source, "device": device, "folder": folder, "assign": assign], as: Preview.self)
-                if mine != sequence { return }
+                if mine != sequence || running { return }
+                info = preview
                 summary = preview.text
                 flow = preview.flow
                 ready = preview.ready
             } catch {
-                if mine == sequence { summary = error.localizedDescription; flow = nil }
+                if mine == sequence { summary = error.localizedDescription; flow = nil; info = nil }
             }
         }
     }
 
+    /// Start the copy. If files would be deleted, ask first and offer to keep them.
     func offload() {
         guard ready else { return }
+        if deleteAfter { asking = true } else { begin(delete: false) }
+    }
+
+    func begin(delete: Bool) {
+        guard ready, let token = info?.token else { return }
         ready = false
         Task {
             do {
-                _ = try await engine.send("start", ["source": source, "device": device, "folder": folder, "assign": assign], as: Empty.self)
+                _ = try await engine.send("start", ["source": source, "device": device, "folder": folder, "assign": assign,
+                                                       "delete": delete, "token": token], as: Empty.self)
                 running = true  // so a very quick job still reports its result
                 await refresh()
             } catch {

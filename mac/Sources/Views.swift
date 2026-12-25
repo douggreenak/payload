@@ -6,12 +6,15 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
+                if model.devices.isEmpty {
+                    Section { welcome }
+                } else {
                 Section("Which device recorded this card?") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 110))], spacing: 8) {
                         ForEach([""] + model.devices.map(\.name), id: \.self) { name in
                             Toggle(isOn: Binding(
                                 get: { model.device == name },
-                                set: { _ in model.device = name; model.folder = ""; model.assign = [:]; model.updatePreview() })
+                                set: { _ in model.device = name; model.moveOn() })
                             ) {
                                 Text(name.isEmpty ? "Auto-detect" : name).frame(maxWidth: .infinity)
                             }
@@ -20,11 +23,12 @@ struct ContentView: View {
                         }
                     }
                 }
+                }
                 Section {
-                    volumePicker("SD card", model.volumes, selection: $model.source,
-                                 empty: "No card detected yet") { model.updatePreview() }
-                    volumePicker("External drive", model.volumes.filter { !$0.card },
-                                 selection: $model.destination, empty: "No drive detected") {
+                    volumePicker("Copy from (SD card)", model.volumes.filter { !$0.drive }, selection: $model.source,
+                                 empty: "No card found yet") { model.moveOn() }
+                    volumePicker("Copy to (external drive)", model.volumes.filter { !$0.card },
+                                 selection: $model.destination, empty: "No drive found yet") {
                         model.settingsChanged()
                     }
                 }
@@ -37,24 +41,65 @@ struct ContentView: View {
             .formStyle(.grouped)
             .disabled(model.running)
 
-            footer
+            Divider()
+            footer.padding(.top, 12)
         }
         .frame(minWidth: 560, minHeight: 520)
         .sheet(isPresented: $model.editing) { DeviceEditor(model: model) }
         .sheet(item: $model.lesson) { LearnView(model: model, lesson: $0) }
+        .sheet(isPresented: $model.asking) { ConfirmView(model: model) }
+        .sheet(item: $model.naming, onDismiss: { model.updatePreview() }) { NewDeviceView(model: model, key: $0.key) }
+    }
+
+    private var welcome: some View {
+        VStack(spacing: 10) {
+            Text("Welcome to Payload").font(.title2.bold())
+            Text("Payload copies a camera card to your external drive, with a new numbered folder for each drone or camera. First it needs to know your devices.\n\nAlready have sorted footage? Let Payload learn from it. If not, put in a card and name its device in the map below, or add your devices by hand.")
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Learn from My Footage…") { model.learn() }.buttonStyle(.borderedProminent)
+                Button("Add Devices by Hand…") { model.editing = true }
+            }
+            .controlSize(.large)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
     }
 
     private var footer: some View {
         VStack(spacing: 10) {
-            Text(model.summary).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
             if model.running {
+                Text(model.note).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(model.status).lineLimit(1).truncationMode(.middle)
                 ProgressView(value: model.progress)
-                Button("Cancel") { model.cancel() }
-            } else {
-                Button { model.offload() } label: { Text("Offload").frame(maxWidth: .infinity) }
+                Button("Cancel") { model.cancel() }.disabled(model.status.hasPrefix("Stopping"))
+            } else if !model.finished {
+                // The full paths stay in view too, however long the map is.
+                if !model.summary.isEmpty {
+                    Text(model.summary).foregroundStyle(.secondary).textSelection(.enabled)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let warning = model.info?.warning, !warning.isEmpty {
+                    Text(warning).foregroundStyle(.orange).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                // Always in view: what happens to the card, and a way to say no.
+                Picker("After copying:", selection: Binding(get: { model.deleteAfter }, set: { model.setDelete($0) })) {
+                    Text("Keep the files on the card").tag(false)
+                    Text("Delete them from the card").tag(true)
+                }
+                .pickerStyle(.radioGroup)
+                .horizontalRadioGroupLayout()
+                if let fate {
+                    Text(fate.fate)
+                        .foregroundStyle(model.deleteAfter && model.ready ? Color.red : Color.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button { model.offload() } label: { Text(fate?.button ?? "Copy").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
@@ -65,6 +110,14 @@ struct ContentView: View {
                     .foregroundStyle(model.messageIsGood ? Color.green : Color.red)
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if model.finished {
+                HStack {
+                    Button("Open Folder") { model.openResult() }
+                    Button("Copy Another Card") { model.moveOn() }
+                }
+                .controlSize(.large)
             }
             HStack {
                 Text("Payload \(model.version)").font(.caption).foregroundStyle(.tertiary)
@@ -77,6 +130,8 @@ struct ContentView: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding([.horizontal, .bottom], 20)
     }
+
+    private var fate: Fate? { model.deleteAfter ? model.info?.delete : model.info?.keep }
 
     private func volumePicker(_ title: String, _ list: [Volume], selection: Binding<String>,
                               empty: String, changed: @escaping () -> Void) -> some View {
@@ -93,6 +148,64 @@ struct ContentView: View {
     }
 }
 
+/// The last look before files are deleted, with a way to copy without deleting.
+struct ConfirmView: View {
+    @ObservedObject var model: Model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(model.info?.confirm?.title ?? "").font(.title3.bold())
+            Text(model.info?.confirm?.body ?? "").fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Cancel") { model.asking = false }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Copy, Then Delete from Card", role: .destructive) { go(true) }
+                    .foregroundStyle(.red)
+                Button("Copy Only, Delete Nothing") { go(false) }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 540)
+    }
+
+    private func go(_ delete: Bool) {
+        model.asking = false
+        model.begin(delete: delete)
+    }
+}
+
+/// Name a device that is not listed yet, for one group of files.
+struct NewDeviceView: View {
+    @ObservedObject var model: Model
+    let key: String
+    @State private var name = ""
+    @State private var error = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("What recorded these files?").font(.title3.bold())
+            Text("Payload will add it as a device and remember how it names files.").foregroundStyle(.secondary)
+            TextField("Device name", text: $name, prompt: Text("For example DJI Mini 2"))
+                .textFieldStyle(.roundedBorder)
+            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Cancel") { model.naming = nil }.keyboardShortcut(.cancelAction)
+                Button("Add Device") {
+                    Task {
+                        if let problem = await model.addDevice(name, for: key) { error = problem }
+                        else { model.naming = nil }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
+    }
+}
+
 struct DeviceEditor: View {
     struct Row: Identifiable {
         let id = UUID()
@@ -106,7 +219,6 @@ struct DeviceEditor: View {
     @State private var found = ""
     @State private var source = ""
     @State private var destination = ""
-    @State private var deleteAfter = true
     @State private var folder = ""
     @State private var marker = ""
     @State private var cardNames = ""
@@ -127,9 +239,6 @@ struct DeviceEditor: View {
                             if let path = model.chooseFolder("Choose a folder on the external drive") { destination = path }
                         }
                     }
-                    section("After copying", nil) {
-                        Toggle("Delete from card after verifying", isOn: $deleteAfter)
-                    }
                     section("Updates", "Payload only goes online to look for a new version, and never while copying. Nothing about you or your files is sent.") {
                         Toggle("Check for updates when Payload starts", isOn: $checkUpdates)
                         HStack {
@@ -143,12 +252,9 @@ struct DeviceEditor: View {
                             .textFieldStyle(.roundedBorder)
                     }
                     section("Advanced", "Words are matched against the drive's name. Separate them with spaces.") {
-                        TextField("Tag added to a folder while it is copying", text: $marker)
-                            .textFieldStyle(.roundedBorder)
-                        TextField("Always treat drives named like this as cards", text: $cardNames)
-                            .textFieldStyle(.roundedBorder)
-                        TextField("Never list drives named like this", text: $ignoreNames)
-                            .textFieldStyle(.roundedBorder)
+                        labelled("Always treat drives named like this as cards", $cardNames, "e.g. EOS")
+                        labelled("Never list drives named like this", $ignoreNames, "e.g. Backup")
+                        labelled("Tag added to a folder while it is copying", $marker, "(INCOMPLETE)")
                     }
                     section("Devices and folder names",
                             "Leave the pattern blank to follow how the drive is already organised. Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; use / for folders inside folders.") {
@@ -208,10 +314,13 @@ struct DeviceEditor: View {
         .padding(20)
         .frame(width: 480)
         .onAppear {
-            rows = model.devices.map { Row(device: $0) }
+            rows = model.devices.map { device in
+                var device = device
+                device.was = device.name
+                return Row(device: device)
+            }
             source = model.source
             destination = model.destination
-            deleteAfter = model.deleteAfter
             folder = model.folder
             marker = model.marker.trimmingCharacters(in: .whitespaces)
             cardNames = model.cardNames
@@ -229,6 +338,13 @@ struct DeviceEditor: View {
                 Text(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             content()
+        }
+    }
+
+    private func labelled(_ title: String, _ text: Binding<String>, _ example: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+            TextField(title, text: text, prompt: Text(example)).labelsHidden().textFieldStyle(.roundedBorder)
         }
     }
 
@@ -251,17 +367,19 @@ struct DeviceEditor: View {
     private func save() {
         Task {
             do {
-                model.source = source
                 model.destination = destination
-                model.deleteAfter = deleteAfter
                 model.marker = marker
                 model.cardNames = cardNames
                 model.ignoreNames = ignoreNames
                 model.checkUpdates = checkUpdates
                 try await model.save(rows.map(\.device))
+                if model.source != source { model.assign = [:] }
+                model.source = source
+                model.finished = false
                 model.folderTyped(folder.trimmingCharacters(in: .whitespaces))
                 model.editing = false
             } catch {
+                await model.reload()  // nothing was saved, so nothing on screen may change either
                 self.error = error.localizedDescription
             }
         }
@@ -298,7 +416,7 @@ struct LearnView: View {
             HStack {
                 Spacer()
                 Button("Cancel") { model.lesson = nil }.keyboardShortcut(.cancelAction)
-                Button("Save") {
+                Button("Remember These") {
                     Task {
                         if let problem = await model.teach(lesson, answers) { error = problem }
                         else { model.lesson = nil }
@@ -384,7 +502,7 @@ struct FlowView: View {
         let rows = max(flow.groups.count, flow.folders.count + (showsStay ? 1 : 0))
         VStack(alignment: .leading, spacing: 8) {
             if flow.groups.count > 1 {
-                Text("\(flow.groups.count) groups · \(files(flow.groups.reduce(0) { $0 + $1.count }))")
+                Text("\(flow.groups.count) kinds of file · \(files(flow.groups.reduce(0) { $0 + $1.count }))")
                     .font(.caption).foregroundStyle(.secondary)
             }
             // A card can have dozens of groups: the map scrolls rather than pushing Offload away.
@@ -430,11 +548,16 @@ struct FlowView: View {
                     ["\(files(g.count)) · \(sizeText(g.bytes))", g.why]) {
             Picker("", selection: Binding(
                 get: { g.device ?? (g.how == "skipped" ? "\u{1}skip" : "") },
-                set: { if !$0.isEmpty { model.send(g.key, to: $0 == "\u{1}skip" ? "" : $0) } })
+                set: {
+                    if $0 == "\u{1}new" { model.naming = .init(key: g.key) }
+                    else if !$0.isEmpty { model.send(g.key, to: $0 == "\u{1}skip" ? "" : $0) }
+                })
             ) {
                 if unassigned { Text("Choose a device…").tag("") }
-                Text("Leave on card").tag("\u{1}skip")
                 ForEach(model.devices, id: \.name) { Text($0.name).tag($0.name) }
+                Divider()
+                Text("Leave on card").tag("\u{1}skip")
+                Text("New device…").tag("\u{1}new")
             }
             .labelsHidden()
             .fixedSize()
@@ -453,6 +576,7 @@ struct FlowView: View {
             Spacer(minLength: 0)
             extra()
         }
+        .help(([title] + lines).joined(separator: "\n"))
         .padding(.horizontal, 10)
         .frame(height: row)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))

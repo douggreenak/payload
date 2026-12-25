@@ -11,14 +11,14 @@ using System.Threading.Tasks;
 namespace Payload;
 
 public record Device(string name, int next, string pattern = "", string skip = "", bool keep_folders = false,
-                     string recognise = "");
+                     string recognise = "", string? was = null); // was: the name before it was edited
 public record Config(string destination, bool delete_after, List<Device> devices,
                      string marker = " (INCOMPLETE)", string card_names = "", string ignore_names = "",
                      bool check_updates = true);
-public record Volume(string path, string label, bool card);
-public record JobResult(List<string> problems);
+public record Volume(string path, string label, bool card, bool drive = false, double free = 0);
+public record JobResult(List<string> problems, string open = "");
 public record Job(string state, string? phase, double? done, double? total, string? file,
-                  string? message, JobResult? result);
+                  string? message, JobResult? result, string? note = null, string? closing = null);
 public record UpdateInfo(string state, int id, bool manual, string? version = null,
                          string? notes = null, string? message = null, double? done = null);
 public record EngineState(string version, Config config, List<Volume> volumes, Job job,
@@ -26,7 +26,11 @@ public record EngineState(string version, Config config, List<Volume> volumes, J
 public record FlowGroup(string key, string label, int count, double bytes, string? device, string how, string why);
 public record FlowFolder(string device, string folder, int count, double bytes, int skipped);
 public record FlowInfo(List<FlowGroup> groups, List<FlowFolder> folders, int left, int unassigned);
-public record Preview(string text, int count, bool ready, FlowInfo flow);
+public record Fate(string fate, string button);
+public record Question(string title, string body);
+public record Added(string name);
+public record Preview(string text, int count, bool ready, FlowInfo flow, string warning, string token,
+                      Fate keep, Fate delete, Question? confirm);
 public record Found(string text);
 public record LearnRow(string label, string types, int count, string folders, List<string> keys, string device, string also);
 public record LearnScan(List<LearnRow> rows, List<string> names, string text);

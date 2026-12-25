@@ -203,7 +203,11 @@ def apply(config, folder, rows):
         chosen.setdefault(name, set()).update(keys)
         if row.get("suggested"):
             suggested.setdefault(name, []).append(str(row["suggested"]))
-    if not chosen:
+    # Emptying a box that was filled in means "forget this".
+    dropped = {k for row in rows if row.get("suggested") and not str(row.get("device", "")).strip()
+               for k in row.get("keys", ())}
+    known = {k for store in (config["learned"], config["taught"]) for keys in store.values() for k in keys}
+    if not chosen and not dropped & known:
         raise core.PayloadError("Name a device for at least one kind of file.")
 
     destination = config["destination"]
@@ -237,11 +241,13 @@ def apply(config, folder, rows):
         for other, keys in store.items():
             store[other] = [k for k in keys
                             if other in chosen and k in chosen[other]
-                            or not any(k in taught for taught in chosen.values())]
+                            or k not in dropped and not any(k in taught for taught in chosen.values())]
     for name, keys in chosen.items():
         recognize.remember(config["learned"], name, keys)
         recognize.remember(config["taught"], name, keys)
 
+    if not chosen:
+        return f"Forgot {len(dropped & known)} kind{'' if len(dropped & known) == 1 else 's'} of file."
     total = sum(len(k) for k in chosen.values())
     text = (f"Learned {total} kind{'' if total == 1 else 's'} of file for "
             f"{', '.join(chosen)}.")

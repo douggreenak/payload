@@ -42,6 +42,7 @@ with tempfile.TemporaryDirectory() as work:
         check(report["ok"], "the app offloaded the card with networking denied")
         check(report.get("learn_error") == "" and report.get("learned", "").startswith("Learned"),
               "learned the devices from the drive")
+        check("cannot be undone" in report.get("question", ""), "asked before deleting anything")
         check_mixed(drive.path, hashes)
         check(not [p for p in (card.path / "DCIM").rglob("*") if p.is_file()], "card is empty")
     finally:
