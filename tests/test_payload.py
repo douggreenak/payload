@@ -278,7 +278,8 @@ class FlexibleTests(Base):
 
     def list(self, **options):
         a, b = self.volumes("EOS_DIGITAL", "BACKUP", "Photos")
-        with a, b, mock.patch("os.path.isdir", return_value=False):
+        with a, b, mock.patch("os.path.isdir", return_value=False), \
+                mock.patch.object(core, "volume_name", os.path.basename):
             return {os.path.basename(v["path"]): v["card"] for v in core.list_volumes(
                 {**core.DEFAULT_CONFIG, **options})}
 
@@ -727,6 +728,7 @@ class HonestyTests(Base):
 
     def test_volume_that_is_the_destination_is_marked(self):
         with mock.patch.object(core, "_mounted_paths", lambda: iter([str(self.card), str(self.drive)])), \
+                mock.patch.object(core, "volume_name", os.path.basename), \
                 mock.patch.object(core, "same_volume", side_effect=lambda a, b: str(a) == str(b)):
             volumes = {v["name"]: v for v in self.app.state()["volumes"]}
         self.assertTrue(volumes["card"]["card"] and not volumes["card"]["drive"])

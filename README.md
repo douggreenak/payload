@@ -4,8 +4,8 @@
 
 Offload drone and camera SD cards to an external drive on a field laptop. Payload
 works out which device recorded each file, puts each device's files in its own
-next-numbered folder, copies and verifies them, then clears the card. A native app
-on each system. Copying is fully offline; the only network use is an optional
+next-numbered folder, and copies and verifies them. You choose each time whether the
+files stay on the card or are deleted from it afterwards. A native app on each system. Copying is fully offline; the only network use is an optional
 check for a new version.
 
 ## Screenshots
@@ -28,6 +28,19 @@ goes to and the new folder that device gets. Change any group from its drop-down
 |---|---|---|
 | ![macOS, ready to offload](docs/screenshots/macos.png) | ![Windows, ready to offload](docs/screenshots/windows.png) | ![Linux, ready to offload](docs/screenshots/linux.png) |
 
+### Before anything is deleted
+
+With **Delete them from the card** chosen, Payload lists exactly what will happen and
+offers **Copy only** one last time.
+
+| macOS | Windows | Linux |
+|---|---|---|
+| ![macOS, the question](docs/screenshots/macos-confirm.png) | ![Windows, the question](docs/screenshots/windows-confirm.png) | ![Linux, the question](docs/screenshots/linux-confirm.png) |
+
+### The first time you open it
+
+![Linux, the welcome view](docs/screenshots/linux-welcome.png)
+
 ### When it can't tell
 
 A file type Payload has not seen before is flagged, and nothing copies until you
@@ -38,11 +51,11 @@ choose a device for it (or leave it on the card).
 ### Big cards
 
 With many kinds of file the map scrolls and its rows get shorter, so the Offload
-button stays in view. It shows how many groups and files there are.
+button stays in view. It shows how many kinds of file and how many files there are.
 
 ![Linux, 36 groups and 1,440 files](docs/screenshots/linux-many.png)
 
-### Copied, verified and cleared
+### Finished
 
 | macOS | Windows | Linux |
 |---|---|---|
@@ -86,11 +99,20 @@ asks whether Payload may access removable volumes, choose **Allow**.
 
 ## First-time setup
 
+Plug in the external drive and choose it under **Copy to**. Then tell Payload about
+your devices, in whichever way suits you:
+
+- **You have sorted footage:** use **Learn**, below.
+- **You don't:** put in a card and pick **New device…** next to each kind of file in the map.
+- **By hand:** **Settings → Devices and folder names**.
+
+To use Learn:
+
 1. Plug in the external drive and press **Learn**.
 2. Choose the folder that holds your footage (the drive itself is fine).
 3. Payload lists each kind of file name it found, with the device it thinks
    recorded it. Correct any that are wrong, leave a box empty to ignore it, and
-   press **Save**.
+   press **Remember these**.
 
 It creates any devices that are missing, and remembers which names are theirs.
 If no external drive folder is chosen yet and the folder you picked is on another
@@ -104,16 +126,23 @@ existing ones (`DJI Drone 14` after `DJI Drone 13`).
 
 ## Use
 
-1. Insert the card. If it is the only card detected, it is selected for you.
+1. Insert the card. If it is the only card found, it is selected for you.
 2. Leave **Auto-detect** on and Payload works out which device recorded each file,
    or click a device to send everything to it.
-3. Check the card and the external drive. They are found automatically; use
-   **Settings** for any other folder (remembered next time).
-4. Look at **Where the files go**: each group of like files, its device and the
-   new folder that device gets. Change a group with its drop-down, or set it to
-   **Leave on card**. The summary underneath shows the full path being copied
-   **from** and **to**.
-5. Click **Offload**. When it says Done, eject the card.
+3. Look at **Where the files go**: each group of like files, its device and the
+   new folder that device gets. Change a group with its drop-down, set it to
+   **Leave on card**, or pick **New device…**. The full paths being copied **from**
+   and **to** are always shown above the button.
+4. Under **After copying**, choose **Keep the files on the card** or **Delete them
+   from the card**. The line below says how many files that affects, and so does the
+   button. Payload remembers the choice; a new install starts with Keep.
+5. Click the button. If files would be deleted, Payload asks first and you can still
+   choose **Copy only**.
+6. When it says Done, it lists the new folders and what was deleted. Eject the card.
+
+Before you start, Payload also points out anything unusual: too little space, a locked
+card, a drive this computer cannot write to, a "card" that looks like an ordinary drive,
+or files that seem to be on the external drive already.
 
 ## Which device recorded a file
 
@@ -141,9 +170,8 @@ file there.
 
 ## Settings
 
-The main window is the device, the card, the drive and the map. Everything else is
-under **Settings**: other card or drive folders, whether to delete after
-verifying, update checks, a one-time folder name, the folder names below and each
+The main window is the device, the card, the drive, the map and whether to keep or
+delete. Everything else is under **Settings**: other card or drive folders, update checks, a one-time folder name, the folder names below and each
 device's recognition rule.
 
 Nothing about your gear is built in. A new install starts with no devices; press
@@ -202,17 +230,24 @@ one device.
 
 ## What happens to your files
 
-1. Footage is copied into each device's new folder with ` (INCOMPLETE)` added to its name (the tag is editable in Settings).
+1. Files are copied into each device's new folder with ` (INCOMPLETE)` added to its name
+   (the tag is editable in Settings). Existing folders are never written into.
 2. Every copy is read back and compared with the original by SHA-256.
 3. The ` (INCOMPLETE)` is removed.
-4. Only then are those files deleted from the card. Each device's folder goes through
-   these steps in turn.
+4. **Only if you chose to delete**, and only once every file of every device has a
+   checked copy, those files are deleted from the card, one at a time. Each copy is
+   looked up again just before its original goes.
 
-If anything fails or you cancel, nothing is deleted. You can remove the
-`(INCOMPLETE)` folder and run it again.
+If anything fails, or you cancel before step 4, **nothing is deleted**. The message says
+so, and names any unfinished `(INCOMPLETE)` folder, which you can remove. Cancelling
+during step 4 stops the deleting: the rest of the files stay on the card.
+
+Payload copies exactly the plan it showed you. If the card or the drive changed in the
+meantime, it stops and shows the new plan instead. It never deletes anything from the
+external drive, and it keeps the computer awake during a copy.
 
 "Footage" means everything in `DCIM`, `PRIVATE` and `CONTENTS`, plus video, photo
-and subtitle files elsewhere on the card. Other files are left alone. Files go
+and subtitle files elsewhere on the card. Other files are listed, and neither copied nor deleted. Files go
 straight into the new folder unless names collide, in which case the card's folder
 structure is kept. Each folder gets a `payload-manifest.txt` of checksums.
 
