@@ -339,7 +339,8 @@ public sealed partial class MainWindow : Window
         if (showsStay) right.Children.Add(Node(new SolidColorBrush(Colors.Gray), "Stays on the card", new[] { FilesText(flow.left) }, row, compact));
 
         var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        // Wider on the left, so the file type at the end of the name is not cut off.
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.45, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Grid.SetColumn(canvas, 1);

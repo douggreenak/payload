@@ -109,10 +109,11 @@ class Engine:
         config = core.load_config()
         volumes = core.list_volumes(config)
         for v in volumes:
+            # The drive being copied to is never the card, even with a DCIM folder on it.
+            v["drive"] = self._on_volume(config["destination"], v["path"])
+            v["card"] = v["card"] and not v["drive"]
             v["label"] = (f"{v['name']} · camera card" if v["card"]
                           else f"{v['name']} · {size_text(v['free'])} free")
-            # The drive being copied to is not offered as the card.
-            v["drive"] = not v["card"] and self._on_volume(config["destination"], v["path"])
         job = self.job
         if job["state"] == "running" and self.cancel_requested.is_set():
             job = {**job, "phase": "Stopping…", "file": ""}
@@ -272,13 +273,16 @@ class Engine:
             info["delete"] = {"button": f"Copy {these}, then delete from card…",
                               "fate": f"{these} will be deleted from the card, but only after every "
                                       f"copy has been checked.{rest}"}
+            # "DJI_CARD (E:)" says more than "E:\\".
+            card = (core.volume_name(source) if sys.platform == "win32" and len(str(source)) <= 3
+                    else source)
             where = "\n".join(f"    {f['to']}  ({files_text(f['count'])})" for f in folders)
             info["confirm"] = {
                 "title": f"Delete {these} from the card after copying?",
                 "body": f"1. Copy {these} ({size_text(total)}) to:\n{where}\n"
                         "2. Check every copy against the original.\n"
                         f"3. Delete {'that file' if count == 1 else f'those {count:,} files'} from "
-                        f"{source}. This cannot be undone.{rest}\n\n"
+                        f"{card}. This cannot be undone.{rest}\n\n"
                         "If any copy fails its check, nothing is deleted."}
         info["text"] += others
         return info

@@ -727,12 +727,13 @@ class HonestyTests(Base):
             self.assertIn("FAT32", self.go()["message"])
 
     def test_volume_that_is_the_destination_is_marked(self):
+        (self.drive / "DCIM").mkdir()  # does not make it a card
         with mock.patch.object(core, "_mounted_paths", lambda: iter([str(self.card), str(self.drive)])), \
                 mock.patch.object(core, "volume_name", os.path.basename), \
                 mock.patch.object(core, "same_volume", side_effect=lambda a, b: str(a) == str(b)):
             volumes = {v["name"]: v for v in self.app.state()["volumes"]}
         self.assertTrue(volumes["card"]["card"] and not volumes["card"]["drive"])
-        self.assertTrue(volumes["drive"]["drive"])
+        self.assertTrue(volumes["drive"]["drive"] and not volumes["drive"]["card"])
 
 
 class LearnTests(Base):
