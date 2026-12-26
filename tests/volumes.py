@@ -26,8 +26,15 @@ class Volume:
         workdir = Path(workdir).resolve()  # DiskPart trips over 8.3 short names
         if sys.platform == "darwin":
             self.image = workdir / f"{label}.dmg"
-            _run("hdiutil", "create", "-size", f"{megabytes}m", "-fs", "ExFAT",
-                 "-volname", label, str(self.image))
+            for attempt in range(5):
+                try:
+                    _run("hdiutil", "create", "-size", f"{megabytes}m", "-fs", "ExFAT", "-ov",
+                         "-volname", label, str(self.image))
+                    break
+                except RuntimeError as e:  # macOS is sometimes still busy with the last image
+                    if "Resource busy" not in str(e) or attempt == 4:
+                        raise
+                    time.sleep(3)
             self.path = Path("/Volumes") / label
         elif sys.platform == "win32":
             self.image = workdir / f"{label}.vhdx"
