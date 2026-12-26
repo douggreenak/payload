@@ -165,7 +165,8 @@ It learns from four places, strongest first:
 When it can't tell (a new kind of file, or two devices that name files alike,
 such as a plane and an FPV drone that both use an O4 Pro) it leaves the group
 unassigned and asks you to choose. Nothing copies until every group is either
-assigned or set to **Leave on card**. A guess based only on file type is
+assigned or set to **Leave on card**. Choosing a device for `DJI_####.MP4` also
+covers an unknown `DJI_####.JPG` next to it. A guess based only on file type is
 labelled as a guess. If you pick a device yourself, that one chip sends every
 file there.
 

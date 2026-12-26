@@ -735,6 +735,19 @@ class HonestyTests(Base):
         self.app.save(str(self.drive), False, [])
         self.assertIn("New device…", self.app.preview(str(self.card))["text"])
 
+    def test_choosing_a_device_covers_files_named_the_same_way(self):
+        self.app.save(str(self.drive), False, [{"name": "Mini"}, {"name": "Canon"}])
+        self.put("DCIM/100MEDIA/DJI_0003.JPG")
+
+        def devices(**assign):
+            flow = self.app.preview(str(self.card), assign={k.replace("_X", "_#|."): v for k, v in assign.items()})["flow"]
+            return {g["label"]: g["device"] for g in flow["groups"]}
+        self.assertEqual(devices(DJI_XMP4="Mini"),
+                         {"DJI_####.MP4": "Mini", "DJI_####.JPG": "Mini", "IMG_####.CR3": None})
+        self.assertIsNone(devices(DJI_XMP4="")["DJI_####.JPG"])  # leaving some behind says nothing
+        self.assertEqual(devices(DJI_XMP4="Mini", DJI_XJPG="Canon")["DJI_####.JPG"], "Canon")
+        self.assertIsNone(devices(DJI_XMP4="Mini", DJI_XJPG="")["DJI_####.JPG"])
+
     def test_volume_that_is_the_destination_is_marked(self):
         (self.drive / "DCIM").mkdir()  # does not make it a card
         with mock.patch.object(core, "_mounted_paths", lambda: iter([str(self.card), str(self.drive)])), \

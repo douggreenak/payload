@@ -136,6 +136,7 @@ HOW = {
     "type": "Guess, from file type",
     "chosen": "You chose this",
     "assigned": "You chose this",
+    "alike": "Same name as your choice",
     "skipped": "You chose this",
     "ambiguous": "Could be {candidates}",
     "none": "Not recognised",

@@ -397,6 +397,11 @@ def plan_all(source, destination, devices, device="", assign=None, learned=None,
         group["files"].append(f)
     guess = recognize.classify({k: g["sample"] for k, g in groups.items()}, devices,
                                learned or {}, recognize.from_drive(destination, devices, MANIFEST), taught)
+    # Naming the device for DJI_####.MP4 settles an unknown DJI_####.JPG beside it too.
+    told = {}
+    for k, name in assign.items():
+        if name and k in groups:
+            told.setdefault(k.split("|", 1)[0], set()).add(name)
     shown, batches = [], {}
     for k in sorted(groups, key=lambda k: (-len(groups[k]["files"]), k)):
         g, found = groups[k], guess[k]
@@ -407,6 +412,8 @@ def plan_all(source, destination, devices, device="", assign=None, learned=None,
                 raise PayloadError(f"Unknown device: {name}")
         elif device:
             name, how = device, "chosen"
+        elif how == "none" and len(same := told.get(k.split("|", 1)[0], ())) == 1:
+            name, how = next(iter(same)), "alike"
         if name:
             batches.setdefault(name, []).extend(g["files"])
         shown.append({"key": k, "label": recognize.label_for(g["sample"]), "count": len(g["files"]),

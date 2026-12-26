@@ -4,6 +4,7 @@ Payload 2.6.1 is easier to follow the first time you use it.
 - **Learn** first explains what it does, and that nothing is copied, moved or deleted, before asking for a folder.
 - **Nothing plugged in:** Windows and Linux now say "No card found yet" and "No drive found yet". Those boxes were blank.
 - **Settings** starts with your devices. The rarely used options are at the bottom.
+- Choosing a device for one kind of file also covers unknown files named the same way, such as DJI_####.MP4 and DJI_####.JPG.
 - With no devices yet, Payload says exactly how to name the first one.
 - Clearer words for an unplugged card or drive, for how each kind of file was recognised, and for the # in file names.
 - Choosing a device no longer clears a folder name you typed in Settings.
