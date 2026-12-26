@@ -184,9 +184,9 @@ final class Model: ObservableObject {
     }
 
     /// Something else is being worked on now, so what the last copy did can go.
-    func moveOn() {
+    func moveOn(keepName: Bool = false) {
         assign = [:]
-        folder = ""
+        if !keepName { folder = "" }
         finished = false
         say("")
         updatePreview()
@@ -263,7 +263,14 @@ final class Model: ObservableObject {
         }
     }
 
+    /// Say what Learn does before a bare folder picker appears.
     func learn() {
+        let intro = NSAlert()
+        intro.messageText = "Learn from your footage"
+        intro.informativeText = "Choose a folder of footage you have already sorted, such as your whole external drive. Payload looks at the file names to learn which device each kind came from, then shows you what it found.\n\nIt only looks. Nothing is copied, moved or deleted."
+        intro.addButton(withTitle: "Choose Folder…")
+        intro.addButton(withTitle: "Cancel")
+        guard intro.runModal() == .alertFirstButtonReturn else { return }
         guard let folder = chooseFolder("Choose a folder of footage you have already sorted") else { return }
         learn(from: folder)
     }

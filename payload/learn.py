@@ -178,8 +178,8 @@ def scan(folder, config):
         text = "No photos or videos found in that folder."
     else:
         looked = sum(g["count"] for g in groups.values())
-        text = (f"Looked at {looked:,} file{'' if looked == 1 else 's'}. Check the device for "
-                "each kind of name. Leave a box empty to ignore it.")
+        text = (f"Looked at {looked:,} file{'' if looked == 1 else 's'}. Check that each kind of name has "
+                "the right device, or leave a box empty to ignore it. Each # stands for a digit.")
         if len(groups) > len(rows):
             text += f" {len(groups) - len(rows):,} rarer names are not shown."
         if cut:

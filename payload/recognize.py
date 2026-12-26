@@ -130,15 +130,15 @@ def remember(learned, device, keys):
 
 
 HOW = {
-    "rule": "Your rule for {device}",
-    "learned": "Learned: looks like {device}",
-    "style": "Learned: looks like {device}",
-    "type": "Guess: file type of {device}",
-    "chosen": "You chose {device}",
-    "assigned": "You chose {device}",
-    "skipped": "You left these on the card",
+    "rule": "Matches your rule",
+    "learned": "Recognised by name",
+    "style": "Recognised by name",
+    "type": "Guess, from file type",
+    "chosen": "You chose this",
+    "assigned": "You chose this",
+    "skipped": "You chose this",
     "ambiguous": "Could be {candidates}",
-    "none": "Not recognised. Choose a device",
+    "none": "Not recognised",
 }
 
 

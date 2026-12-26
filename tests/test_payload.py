@@ -726,6 +726,15 @@ class HonestyTests(Base):
         with mock.patch.object(core, "_flush_to_disk", side_effect=OSError(27, "File too large")):
             self.assertIn("FAT32", self.go()["message"])
 
+    def test_copying_to_this_computer_is_pointed_out(self):
+        for own in (True, False):
+            with mock.patch.object(core, "on_system_drive", lambda p: own and str(p) == str(self.drive.resolve())):
+                self.assertEqual("this computer's own disk" in self.app.preview(str(self.card))["warning"], own)
+
+    def test_first_card_with_no_devices_says_to_name_one(self):
+        self.app.save(str(self.drive), False, [])
+        self.assertIn("New device…", self.app.preview(str(self.card))["text"])
+
     def test_volume_that_is_the_destination_is_marked(self):
         (self.drive / "DCIM").mkdir()  # does not make it a card
         with mock.patch.object(core, "_mounted_paths", lambda: iter([str(self.card), str(self.drive)])), \

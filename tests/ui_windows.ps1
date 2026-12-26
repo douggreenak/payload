@@ -43,6 +43,8 @@ ById "DeviceAuto" | Out-Null
 $go = ById "OffloadButton"
 Wait-For "the Offload button" { $go.Current.IsEnabled } | Out-Null
 (ById "LearnButton").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+$choose = Wait-For "the words about Learn" { Find $ui::NameProperty ("Choose folder" + [char]0x2026) }
+$choose.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 $save = Wait-For "the Learn dialog" { Find $ui::NameProperty "Remember these" }
 ById "Learn0" | Out-Null
 Shot "windows-learn.png"

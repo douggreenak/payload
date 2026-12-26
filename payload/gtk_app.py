@@ -190,8 +190,8 @@ class Flow(Gtk.Box):
             self._clear(box)
         self.last = flow
         total = sum(g["count"] for g in flow["groups"])
-        self.count.set_text(f"{len(flow['groups'])} kinds of file · {files_text(total)}"
-                            if len(flow["groups"]) > 1 else "")
+        self.count.set_text(f"{len(flow['groups'])} kinds of file · {files_text(total)} · # is any digit"
+                            if len(flow["groups"]) > 1 else "# is any digit")
         groups, folders = flow["groups"], flow["folders"]
         self.row = COMPACT if len(groups) > MANY else ROW
         self.set_visible(bool(groups))
@@ -246,7 +246,7 @@ class Window(Adw.ApplicationWindow):
         self.engine = Engine()
         self.device = ""
         self.config = None
-        self.volumes = []
+        self.volumes = None  # not looked for yet
         self.running = False
         self.delete_after = False
         self.info = None  # the preview on screen
@@ -285,8 +285,8 @@ class Window(Adw.ApplicationWindow):
         intro.set_text(
             "Payload copies a camera card to your external drive, with a new numbered folder for "
             "each drone or camera. First it needs to know your devices.\n\n"
-            "Already have sorted footage? Let Payload learn from it. If not, put in a card and "
-            "name its device in the map below, or add your devices by hand.")
+            "Already have sorted footage? Let Payload learn from it. If not, just put in a card: "
+            "Payload will ask what recorded it.")
         self.welcome.append(intro)
         choices = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
         teach = Gtk.Button(label="Learn from my footage…", css_classes=["suggested-action", "pill"])
@@ -430,7 +430,7 @@ class Window(Adw.ApplicationWindow):
     def _device_toggled(self, button, name):
         if button.get_active():
             self.device = name
-            self.card_chosen()
+            self.card_chosen(keep_name=True)
 
     def _assigned(self, key, device):
         if self.assign.get(key) != device:
@@ -447,6 +447,8 @@ class Window(Adw.ApplicationWindow):
         ask.add_response("add", "Add device")
         ask.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
         ask.set_default_response("add")
+        ask.set_response_enabled("add", False)
+        entry.connect("changed", lambda _: ask.set_response_enabled("add", bool(entry.get_text().strip())))
         self.device_dialog, self.device_entry = ask, entry
 
         def answered(_, response):
@@ -464,9 +466,11 @@ class Window(Adw.ApplicationWindow):
         ask.present(self)
         entry.grab_focus()
 
-    def card_chosen(self):
+    def card_chosen(self, keep_name=False):
         """A different card: choices made for the last one do not apply to it."""
-        self.assign, self.folder_name = {}, ""
+        self.assign = {}
+        if not keep_name:
+            self.folder_name = ""
         self.finished = False
         self.say("")
         self.show_job({"state": "idle"})
@@ -500,7 +504,7 @@ class Window(Adw.ApplicationWindow):
     def apply(self, state):
         volumes = state["volumes"]
         if volumes != self.volumes:
-            was = {v["path"]: v for v in self.volumes}
+            was = {v["path"]: v for v in self.volumes or []}
             now = {v["path"]: v for v in volumes}
             self.volumes = volumes
             replugged = list(was) != list(now)
@@ -691,7 +695,19 @@ class Window(Adw.ApplicationWindow):
     # ---------------------------------------------------------------- learning
 
     def open_learn(self):
-        choose_folder(self, "Choose a folder of footage you have already sorted", self.learn_from)
+        """Say what Learn does before a bare folder picker appears."""
+        ask = Adw.AlertDialog(
+            heading="Learn from your footage",
+            body="Choose a folder of footage you have already sorted, such as your whole external "
+                 "drive. Payload looks at the file names to learn which device each kind came from, "
+                 "then shows you what it found.\n\nIt only looks. Nothing is copied, moved or deleted.")
+        ask.add_response("cancel", "Cancel")
+        ask.add_response("choose", "Choose folder…")
+        ask.set_response_appearance("choose", Adw.ResponseAppearance.SUGGESTED)
+        ask.set_default_response("choose")
+        ask.connect("response", lambda _, response: response == "choose" and choose_folder(
+            self, "Choose a folder of footage you have already sorted", self.learn_from))
+        ask.present(self)
 
     def learn_from(self, folder):
         self.say("Looking through the folder…")
@@ -782,77 +798,12 @@ class Window(Adw.ApplicationWindow):
         page = Adw.PreferencesPage()
         chosen = {"card": self.card.path, "drive": self.drive.path}
 
-        places = Adw.PreferencesGroup(
-            title="Locations",
-            description="Cards and drives are found automatically. Pick a folder here to use "
-                        "somewhere else.")
-        for key, title in (("card", "SD card folder"), ("drive", "External drive folder")):
-            row = Adw.ActionRow(title=title, subtitle=GLib.markup_escape_text(chosen[key] or "Not chosen"))
-            row.set_subtitle_selectable(True)
-            button = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
-
-            def browse(_, key=key, row=row, title=title):
-                def done(path):
-                    chosen[key] = path
-                    row.set_subtitle(GLib.markup_escape_text(path))
-                choose_folder(self, title, done)
-            button.connect("clicked", browse)
-            row.add_suffix(button)
-            places.add(row)
-        page.add(places)
-
-        updates = Adw.PreferencesGroup(
-            title="Updates",
-            description="Payload only goes online to look for a new version, and never while "
-                        "copying. Nothing about you or your files is sent.")
-        check_updates = Adw.SwitchRow(title="Check for updates when Payload starts",
-                                      active=self.config["check_updates"])
-        check_now = Adw.ActionRow(title="Check now", subtitle=f"You have {__version__}")
-        check_button = Gtk.Button(label="Check", valign=Gtk.Align.CENTER)
-
-        def check_clicked(_):
-            self.engine.update_check(manual=True)
-            check_now.set_subtitle("Checking…")
-
-            def poll():
-                state = self.engine.update
-                if state["state"] == "checking":
-                    return True
-                check_now.set_subtitle(GLib.markup_escape_text(
-                    state.get("message") or f"Payload {state.get('version', '')} is available"))
-                return False
-            GLib.timeout_add(500, poll)
-        check_button.connect("clicked", check_clicked)
-        check_now.add_suffix(check_button)
-        updates.add(check_updates)
-        updates.add(check_now)
-        page.add(updates)
-
-        once = Adw.PreferencesGroup(
-            title="Next offload",
-            description="Name the folder yourself, just this once. Leave blank for automatic.")
-        name_once = Adw.EntryRow(title="Folder name", text=self.folder_name)
-        once.add(name_once)
-        page.add(once)
-
-        advanced = Adw.PreferencesGroup(
-            title="Advanced",
-            description="Words are matched against the drive's name. Separate them with spaces.")
-        marker = Adw.EntryRow(title="Tag added to a folder while it is copying",
-                              text=self.config["marker"].strip())
-        card_names = Adw.EntryRow(title="Always treat drives named like this as cards",
-                                  text=self.config["card_names"])
-        ignore_names = Adw.EntryRow(title="Never list drives named like this",
-                                    text=self.config["ignore_names"])
-        for row in (marker, card_names, ignore_names):
-            advanced.add(row)
-        page.add(advanced)
-
         group = Adw.PreferencesGroup(
             title="Devices and folder names",
-            description="Leave the pattern blank to follow how the drive is already organised. "
-                        "Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; "
-                        "use / for folders inside folders.\n\n"
+            description="Open a device to change its folder names or the files it is recognised by. "
+                        "Folder names follow how the drive is already organised. For your own style, "
+                        "type a pattern such as {device} {n}. You can use {n:03} {date} {year} {month} "
+                        "{day}, and / for folders inside folders.\n\n"
                         "Looking at the drive…")
         plain = group.get_description().removesuffix("Looking at the drive…")
         in_background(self.engine.found, lambda found, problem: group.set_description(
@@ -938,6 +889,72 @@ class Window(Adw.ApplicationWindow):
         buttons.append(common)
         actions.add(buttons)
         page.add(actions)
+
+        once = Adw.PreferencesGroup(
+            title="Next copy only",
+            description="Name the folder yourself, just this once. Leave blank for automatic.")
+        name_once = Adw.EntryRow(title="Folder name", text=self.folder_name)
+        once.add(name_once)
+        page.add(once)
+
+        places = Adw.PreferencesGroup(
+            title="Locations",
+            description="Cards and drives are found automatically. Pick a folder here to use "
+                        "somewhere else.")
+        for key, title in (("card", "Copy from (SD card)"), ("drive", "Copy to (external drive)")):
+            row = Adw.ActionRow(title=title, subtitle=GLib.markup_escape_text(chosen[key] or "Not chosen"))
+            row.set_subtitle_selectable(True)
+            button = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+
+            def browse(_, key=key, row=row, title=title):
+                def done(path):
+                    chosen[key] = path
+                    row.set_subtitle(GLib.markup_escape_text(path))
+                choose_folder(self, title, done)
+            button.connect("clicked", browse)
+            row.add_suffix(button)
+            places.add(row)
+        page.add(places)
+
+        updates = Adw.PreferencesGroup(
+            title="Updates",
+            description="Payload only goes online to look for a new version, and never while "
+                        "copying. Nothing about you or your files is sent.")
+        check_updates = Adw.SwitchRow(title="Check for updates when Payload starts",
+                                      active=self.config["check_updates"])
+        check_now = Adw.ActionRow(title="Check now", subtitle=f"You have {__version__}")
+        check_button = Gtk.Button(label="Check", valign=Gtk.Align.CENTER)
+
+        def check_clicked(_):
+            self.engine.update_check(manual=True)
+            check_now.set_subtitle("Checking…")
+
+            def poll():
+                state = self.engine.update
+                if state["state"] == "checking":
+                    return True
+                check_now.set_subtitle(GLib.markup_escape_text(
+                    state.get("message") or f"Payload {state.get('version', '')} is available"))
+                return False
+            GLib.timeout_add(500, poll)
+        check_button.connect("clicked", check_clicked)
+        check_now.add_suffix(check_button)
+        updates.add(check_updates)
+        updates.add(check_now)
+        page.add(updates)
+
+        advanced = Adw.PreferencesGroup(
+            title="Advanced",
+            description="For drives, type words from the drive's name, separated by spaces.")
+        marker = Adw.EntryRow(title="Tag added to a folder while it is copying",
+                              text=self.config["marker"].strip())
+        card_names = Adw.EntryRow(title="Always treat drives named like this as cards",
+                                  text=self.config["card_names"])
+        ignore_names = Adw.EntryRow(title="Never list drives named like this",
+                                    text=self.config["ignore_names"])
+        for row in (marker, card_names, ignore_names):
+            advanced.add(row)
+        page.add(advanced)
 
         # Save stays in view: changes made higher up are lost without it.
         foot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=8,

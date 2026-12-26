@@ -14,7 +14,7 @@ struct ContentView: View {
                         ForEach([""] + model.devices.map(\.name), id: \.self) { name in
                             Toggle(isOn: Binding(
                                 get: { model.device == name },
-                                set: { _ in model.device = name; model.moveOn() })
+                                set: { _ in model.device = name; model.moveOn(keepName: true) })
                             ) {
                                 Text(name.isEmpty ? "Auto-detect" : name).frame(maxWidth: .infinity)
                             }
@@ -54,7 +54,7 @@ struct ContentView: View {
     private var welcome: some View {
         VStack(spacing: 10) {
             Text("Welcome to Payload").font(.title2.bold())
-            Text("Payload copies a camera card to your external drive, with a new numbered folder for each drone or camera. First it needs to know your devices.\n\nAlready have sorted footage? Let Payload learn from it. If not, put in a card and name its device in the map below, or add your devices by hand.")
+            Text("Payload copies a camera card to your external drive, with a new numbered folder for each drone or camera. First it needs to know your devices.\n\nAlready have sorted footage? Let Payload learn from it. If not, just put in a card: Payload will ask what recorded it.")
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -230,48 +230,22 @@ struct DeviceEditor: View {
             Text("Settings").font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    section("Locations",
-                            "Cards and drives are found automatically. Pick a folder here to use somewhere else.") {
-                        place("SD card folder", source) {
-                            if let path = model.chooseFolder("Choose the SD card") { source = path }
-                        }
-                        place("External drive folder", destination) {
-                            if let path = model.chooseFolder("Choose a folder on the external drive") { destination = path }
-                        }
-                    }
-                    section("Updates", "Payload only goes online to look for a new version, and never while copying. Nothing about you or your files is sent.") {
-                        Toggle("Check for updates when Payload starts", isOn: $checkUpdates)
-                        HStack {
-                            Button("Check Now") { model.checkNow() }
-                            Text(model.updateNote.isEmpty ? "You have \(model.version)" : model.updateNote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    section("Next offload", "Name the folder yourself, just this once. Leave blank for automatic.") {
-                        TextField("Folder name", text: $folder, prompt: Text("Automatic"))
-                            .textFieldStyle(.roundedBorder)
-                    }
-                    section("Advanced", "Words are matched against the drive's name. Separate them with spaces.") {
-                        labelled("Always treat drives named like this as cards", $cardNames, "e.g. EOS")
-                        labelled("Never list drives named like this", $ignoreNames, "e.g. Backup")
-                        labelled("Tag added to a folder while it is copying", $marker, "(INCOMPLETE)")
-                    }
                     section("Devices and folder names",
-                            "Leave the pattern blank to follow how the drive is already organised. Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; use / for folders inside folders.") {
+                            "Open a device to change its folder names or the files it is recognised by. Folder names follow how the drive is already organised. For your own style, type a pattern such as {device} {n}. You can use {n:03} {date} {year} {month} {day}, and / for folders inside folders.") {
                         Text(found).foregroundStyle(.secondary).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                         ForEach($rows) { $row in
                             DisclosureGroup(isExpanded: $row.open) {
                                 Grid(alignment: .leading, verticalSpacing: 6) {
                                     field("Name") { TextField("Device name", text: $row.device.name) }
-                                    field("Next number") {
+                                    field("Next folder number") {
                                         TextField("Next number", value: $row.device.next, format: .number.grouping(.never))
                                             .frame(width: 80)
                                     }
-                                    field("Recognise") {
+                                    field("Always recognise") {
                                         TextField("Recognise", text: $row.device.recognise, prompt: Text("e.g. DJI_* *.CR3"))
                                     }
-                                    field("Pattern") {
+                                    field("Folder pattern") {
                                         TextField("Pattern", text: $row.device.pattern, prompt: Text("Follow the drive"))
                                     }
                                     field("Leave on card") {
@@ -299,6 +273,32 @@ struct DeviceEditor: View {
                                 }
                             }
                         }
+                    }
+                    section("Next copy only", "Name the folder yourself, just this once. Leave blank for automatic.") {
+                        TextField("Folder name", text: $folder, prompt: Text("Automatic"))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    section("Locations",
+                            "Cards and drives are found automatically. Pick a folder here to use somewhere else.") {
+                        place("Copy from (SD card)", source) {
+                            if let path = model.chooseFolder("Choose the SD card") { source = path }
+                        }
+                        place("Copy to (external drive)", destination) {
+                            if let path = model.chooseFolder("Choose a folder on the external drive") { destination = path }
+                        }
+                    }
+                    section("Updates", "Payload only goes online to look for a new version, and never while copying. Nothing about you or your files is sent.") {
+                        Toggle("Check for updates when Payload starts", isOn: $checkUpdates)
+                        HStack {
+                            Button("Check Now") { model.checkNow() }
+                            Text(model.updateNote.isEmpty ? "You have \(model.version)" : model.updateNote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    section("Advanced", "For drives, type words from the drive's name, separated by spaces.") {
+                        labelled("Always treat drives named like this as cards", $cardNames, "e.g. EOS")
+                        labelled("Never list drives named like this", $ignoreNames, "e.g. Backup")
+                        labelled("Tag added to a folder while it is copying", $marker, "(INCOMPLETE)")
                     }
                 }
                 .padding(.trailing, 8)
@@ -501,10 +501,9 @@ struct FlowView: View {
     var body: some View {
         let rows = max(flow.groups.count, flow.folders.count + (showsStay ? 1 : 0))
         VStack(alignment: .leading, spacing: 8) {
-            if flow.groups.count > 1 {
-                Text("\(flow.groups.count) kinds of file · \(files(flow.groups.reduce(0) { $0 + $1.count }))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            Text((flow.groups.count > 1 ? "\(flow.groups.count) kinds of file · \(files(flow.groups.reduce(0) { $0 + $1.count })) · " : "")
+                 + "# is any digit")
+                .font(.caption).foregroundStyle(.secondary)
             // A card can have dozens of groups: the map scrolls rather than pushing Offload away.
             ScrollView {
         HStack(alignment: .top, spacing: 0) {

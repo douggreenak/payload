@@ -248,8 +248,10 @@ class Engine:
             info["text"] = "There are no photos or videos on this card."
         elif flow["unassigned"]:
             info["text"] = (f"Payload does not know what recorded {files_text(flow['unassigned'])}. "
-                            "In the map, choose a device for each group marked in yellow, or "
-                            "“Leave on card”.")
+                            "Under “Where the files go”, "
+                            + ("choose a device for each group marked in yellow, or “Leave on card”."
+                               if config["devices"] else
+                               "open “Choose a device…” and pick “New device…” to name it."))
             if len(config["devices"]) > 1:
                 info["text"] += " Or pick one device at the top for the whole card."
         elif not count:
@@ -300,6 +302,9 @@ class Engine:
             stop = True
             warnings.append(f"Not enough space on the external drive: this needs "
                             f"{size_text(flow['bytes'])} and {size_text(free)} is free.")
+        if core.on_system_drive(flow["destination"]):
+            warnings.append("The folder you are copying to is on this computer's own disk, not on an "
+                            "external drive.")
         name = core.volume_name(source).lower()
         if flow["files"] and not core.has_card_folders(source) and not any(
                 w in name for w in core.words(config["card_names"])):
@@ -336,7 +341,7 @@ class Engine:
                 raise core.PayloadError("The card or the drive has changed since this was worked out, so "
                                         "nothing was copied. Look over the new plan and try again.")
             if flow["unassigned"]:
-                raise core.PayloadError("Some files are not assigned to a device yet.")
+                raise core.PayloadError("Choose a device for every group marked in yellow first.")
             if not flow["folders"]:
                 raise core.PayloadError("There are no photos or videos to copy on this card.")
             delete = config["delete_after"] if delete is None else bool(delete)

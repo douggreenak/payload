@@ -1,23 +1,13 @@
-Payload 2.6.0 makes it plain where files go and what is deleted.
+Payload 2.6.1 is easier to follow the first time you use it.
 
-**You always choose what happens to the card**
-- **Keep the files on the card** or **Delete them from the card** is on the main window, next to the button. New installs start with Keep.
-- A copy that deletes asks first. It lists the folders and the number of files, and offers **Copy only**.
-- The full paths, the number of files that will be deleted and what stays behind are always in view.
+- **Copying to the wrong place:** if "Copy to" is a folder on this computer's own disk, Payload now says so before you start.
+- **Learn** first explains what it does, and that nothing is copied, moved or deleted, before asking for a folder.
+- **Nothing plugged in:** Windows and Linux now say "No card found yet" and "No drive found yet". Those boxes were blank.
+- **Settings** starts with your devices. The rarely used options are at the bottom.
+- With no devices yet, Payload says exactly how to name the first one.
+- Clearer words for an unplugged card or drive, for how each kind of file was recognised, and for the # in file names.
+- Choosing a device no longer clears a folder name you typed in Settings.
 
-**Fixed**
-- With several devices on one card, the first device's files were deleted before the second device's were copied. If that second copy was cancelled or failed, Payload wrongly said nothing had been deleted. (Every deleted file did have a verified copy.) Now nothing is deleted until everything is copied and checked.
-- Cancel did nothing while files were being deleted. It now stops, and the rest stay on the card.
-- Files added to the card after the plan was shown could be copied and deleted. Payload now refuses and shows the new plan.
-- Two devices with the same folder pattern were shown the same new folder.
-- Renaming a device made Payload forget how it names its files.
-- On Windows, drives now show their names instead of only a letter, and the drive-name settings work.
-- An update check on a slow connection no longer blocks a copy.
-
-**Easier to use**
-- A welcome view for new users, and **New device…** right in the map.
-- Warnings before you start: too little space, a locked card, a read-only drive, a drive that is not a camera card, or files that seem to be on the drive already.
-- One progress bar with the time left. The computer stays awake during a copy.
-- A finished view with **Open folder**, and errors in plain words.
+New in 2.6.0: you always choose whether files stay on the card or are deleted, Payload asks before deleting, and nothing is deleted until every copy is checked.
 
 The Mac and Windows apps are not code-signed. See the README for how to open them the first time.

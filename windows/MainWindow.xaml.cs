@@ -82,6 +82,7 @@ public sealed partial class MainWindow : Window
             DrawDevices();
             AfterChoice.SelectedIndex = config.delete_after ? 1 : 0;
             loading = false;
+            FillBoxes(); // says so when nothing is plugged in
             ShowFate();
             _ = UpdatePreview();
         }
@@ -210,7 +211,7 @@ public sealed partial class MainWindow : Window
                 device = name;
                 foreach (var other in DeviceGrid.Children.OfType<ToggleButton>())
                     if (other != sender) other.IsChecked = false;
-                MoveOn();
+                MoveOn(keepName: true);
             };
             // Clicking the chosen device again keeps it chosen.
             button.Click += (sender, _) => ((ToggleButton)sender).IsChecked = true;
@@ -349,8 +350,8 @@ public sealed partial class MainWindow : Window
         grid.Children.Add(canvas);
         grid.Children.Add(right);
         FlowHost.Children.Add(new TextBlock { Text = "Where the files go", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
-        if (flow.groups.Count > 1)
-            FlowHost.Children.Add(new TextBlock { Text = $"{flow.groups.Count} kinds of file · {FilesText(flow.groups.Sum(g => g.count))}", Opacity = 0.7 });
+        string counts = flow.groups.Count > 1 ? $"{flow.groups.Count} kinds of file · {FilesText(flow.groups.Sum(g => g.count))} · " : "";
+        FlowHost.Children.Add(new TextBlock { Text = counts + "# is any digit", Opacity = 0.7 });
         // A card can have dozens of groups: the map scrolls rather than pushing Offload away.
         var map = new ScrollViewer { Content = grid, MaxHeight = 380, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 12, 0) };
         map.Loaded += (_, _) => map.ChangeView(null, scrolled, null, true); // stay where the user was
@@ -398,9 +399,9 @@ public sealed partial class MainWindow : Window
     }
 
     // Something else is being worked on now, so what the last copy did can go.
-    private void MoveOn()
+    private void MoveOn(bool keepName = false)
     {
-        ClearFolder();
+        if (!keepName) ClearFolder();
         assign.Clear();
         finished = false;
         Say("", true);
@@ -648,6 +649,22 @@ public sealed partial class MainWindow : Window
 
     private async void Learn(object sender, RoutedEventArgs e)
     {
+        // Say what Learn does before a bare folder picker appears.
+        var intro = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            Title = "Learn from your footage",
+            Content = new TextBlock
+            {
+                Text = "Choose a folder of footage you have already sorted, such as your whole external drive. Payload looks at the file names to learn which device each kind came from, then shows you what it found.\n\nIt only looks. Nothing is copied, moved or deleted.",
+                TextWrapping = TextWrapping.Wrap,
+            },
+            PrimaryButtonText = "Choose folder…",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        try { if (await intro.ShowAsync() != ContentDialogResult.Primary) return; }
+        catch (COMException) { return; } // another dialog is already open
         // Automated tests cannot work the system folder picker.
         var chosen = Environment.GetEnvironmentVariable("PAYLOAD_UITEST_LEARN") ?? await ChooseFolder();
         if (chosen is null) return;
@@ -832,10 +849,21 @@ public sealed partial class MainWindow : Window
         var once = new TextBox { PlaceholderText = "Automatic", Text = folder };
 
         var panel = new StackPanel { Spacing = 8, MinWidth = 420 };
+        panel.Children.Add(Heading("Devices and folder names"));
+        panel.Children.Add(Note("Open a device to change its folder names or the files it is recognised by. Folder names follow how the drive is already organised. For your own style, type a pattern such as {device} {n}. You can use {n:03} {date} {year} {month} {day}, and / for folders inside folders."));
+        panel.Children.Add(new TextBlock { Text = found, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        panel.Children.Add(rows);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        buttons.Children.Add(more);
+        buttons.Children.Add(common);
+        panel.Children.Add(buttons);
+        panel.Children.Add(Heading("Next copy only"));
+        panel.Children.Add(Note("Name the folder yourself, just this once. Leave blank for automatic."));
+        panel.Children.Add(once);
         panel.Children.Add(Heading("Locations"));
         panel.Children.Add(Note("Cards and drives are found automatically. Pick a folder here to use somewhere else."));
-        panel.Children.Add(Place("SD card folder", card, p => card = p));
-        panel.Children.Add(Place("External drive folder", drive, p => drive = p));
+        panel.Children.Add(Place("Copy from (SD card)", card, p => card = p));
+        panel.Children.Add(Place("Copy to (external drive)", drive, p => drive = p));
         panel.Children.Add(Heading("Updates"));
         panel.Children.Add(Note("Payload only goes online to look for a new version, and never while copying. Nothing about you or your files is sent."));
         panel.Children.Add(checkUpdates);
@@ -843,22 +871,11 @@ public sealed partial class MainWindow : Window
         checkRow.Children.Add(checkNow);
         checkRow.Children.Add(checkNote);
         panel.Children.Add(checkRow);
-        panel.Children.Add(Heading("Next offload"));
-        panel.Children.Add(Note("Name the folder yourself, just this once. Leave blank for automatic."));
-        panel.Children.Add(once);
         panel.Children.Add(Heading("Advanced"));
-        panel.Children.Add(Note("Words are matched against the drive's name. Separate them with spaces."));
+        panel.Children.Add(Note("For drives, type words from the drive's name, separated by spaces."));
         panel.Children.Add(marker);
         panel.Children.Add(cardNames);
         panel.Children.Add(ignoreNames);
-        panel.Children.Add(Heading("Devices and folder names"));
-        panel.Children.Add(Note("Leave the pattern blank to follow how the drive is already organised. Or write your own with {device} {n} {n:03} {date} {year} {month} {day}; use / for folders inside folders."));
-        panel.Children.Add(new TextBlock { Text = found, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
-        panel.Children.Add(rows);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        buttons.Children.Add(more);
-        buttons.Children.Add(common);
-        panel.Children.Add(buttons);
         panel.Children.Add(error);
 
         var dialog = new ContentDialog

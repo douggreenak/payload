@@ -103,12 +103,13 @@ Plug in the external drive and choose it under **Copy to**. Then tell Payload ab
 your devices, in whichever way suits you:
 
 - **You have sorted footage:** use **Learn**, below.
-- **You don't:** put in a card and pick **New device…** next to each kind of file in the map.
+- **You don't:** put in a card and pick **New device…** next to each kind of file.
 - **By hand:** **Settings → Devices and folder names**.
 
 To use Learn:
 
-1. Plug in the external drive and press **Learn**.
+1. Plug in the external drive and press **Learn**. It only looks at file names: nothing is
+   copied, moved or deleted.
 2. Choose the folder that holds your footage (the drive itself is fine).
 3. Payload lists each kind of file name it found, with the device it thinks
    recorded it. Correct any that are wrong, leave a box empty to ignore it, and
@@ -140,8 +141,8 @@ existing ones (`DJI Drone 14` after `DJI Drone 13`).
    choose **Copy only**.
 6. When it says Done, it lists the new folders and what was deleted. Eject the card.
 
-Before you start, Payload also points out anything unusual: too little space, a locked
-card, a drive this computer cannot write to, a "card" that looks like an ordinary drive,
+Before you start, Payload also points out anything unusual: too little space, a
+"Copy to" folder that is on this computer instead of an external drive, a locked card, a drive this computer cannot write to, a "card" that looks like an ordinary drive,
 or files that seem to be on the external drive already.
 
 ## Which device recorded a file
@@ -171,8 +172,9 @@ file there.
 ## Settings
 
 The main window is the device, the card, the drive, the map and whether to keep or
-delete. Everything else is under **Settings**: other card or drive folders, update checks, a one-time folder name, the folder names below and each
-device's recognition rule.
+delete. Everything else is under **Settings**: your devices, their folder
+names and recognition rules, a one-time folder name, other card or drive folders, and
+update checks.
 
 Nothing about your gear is built in. A new install starts with no devices; press
 **Learn**, or use **Add common devices** in Settings for the usual four. Under **Advanced** you can change
@@ -214,7 +216,7 @@ starts as `<name> 1`. The summary says which folder it copied the style from.
 
 You can always override it:
 
-- **Next offload** (under **Settings**): type any name (or `Trips/Alaska day 1`) for this one copy.
+- **Next copy only** (under **Settings**): type any name (or `Trips/Alaska day 1`) for this one copy.
   An existing folder is never written into.
 - **Folder pattern** (under **Settings**): a fixed rule per device, built from
   `{device}`, `{n}`, `{n:03}`, `{date}`, `{year}`, `{month}`, `{day}` and `/`.

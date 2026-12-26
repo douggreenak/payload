@@ -212,14 +212,14 @@ def check_paths(source, destination):
         raise PayloadError("Choose the external drive folder.")
     source, destination = Path(source), Path(destination)
     if not source.is_dir():
-        raise PayloadError(f"Card not found: {source}. Is it plugged in?")
+        raise PayloadError(f"The card is not plugged in, or its folder is gone: {source}. Put it in, or choose another under “Copy from”.")
     if not destination.is_dir():
-        raise PayloadError(f"External drive folder not found: {destination}. Is the drive plugged in?")
+        raise PayloadError(f"The external drive is not plugged in, or its folder is gone: {destination}. Plug it in, or choose another under “Copy to”.")
     source, destination = source.resolve(), destination.resolve()
     if source == destination or source in destination.parents or destination in source.parents:
-        raise PayloadError("The card and the destination cannot be inside each other.")
+        raise PayloadError("“Copy from” and “Copy to” are the same place, or one is inside the other. Choose the external drive under “Copy to”.")
     if same_volume(source, destination):
-        raise PayloadError("The card and the destination are on the same drive. "
+        raise PayloadError("“Copy from” and “Copy to” are on the same drive. "
                            "Choose a folder on the external drive.")
     if on_system_drive(source):
         raise PayloadError("That card location is on this computer's own disk. Choose the SD card.")
